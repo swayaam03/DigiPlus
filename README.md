@@ -6,7 +6,7 @@ RECEIPT: <GENERATE_AFTER_COMPLETION>
 
 **Mobile Network KPI Analytics & Incident Detection Pipeline** processes 48 hours of 5-minute mobile network KPI telemetry across 480 cells (160 sites), deduplicates late-arriving and duplicate readings, computes traffic and vendor-normalized PRB metrics, detects cell/site incidents against maintenance windows, identifies suspected sleeping cells, and presents results via FastAPI and an HTML/CSS/JS monitoring console.
 
-The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries. **Stage 4 (current)** detects Day 2 sleeping cells against Day 1 baselines with strict 5-minute traffic validity, same-site peer validation, near-miss inspection reporting, and a single `run_all.py` end-to-end runner for Stages 1–4.
+The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries. **Stage 4** detects Day 2 sleeping cells against Day 1 baselines with strict 5-minute traffic validity, same-site peer validation, near-miss inspection reporting, and a single `run_all.py` end-to-end runner for Stages 1–4. **Stage 5 (current)** adds a read-only FastAPI backend and a dark-mode HTML/CSS/JavaScript NOC engineer console with a 480 × 576 Canvas heatmap, IST display, sleeping-cell charts, and site-wide data-gap reporting.
 
 ## 2. Architecture Diagram
 
@@ -41,8 +41,8 @@ HTML Dashboard (Stage 5)
 - **Concurrency:** `multiprocessing` (`spawn` context, bounded `Queue`)
 - **Configuration:** `pydantic`, `pydantic-settings`, `python-dotenv`
 - **Database:** MongoDB 8.x (`pymongo` 4.x) via Docker Compose or local MongoDB service
-- **Testing:** `pytest`
-- **Web / UI (Stage 5):** FastAPI, Uvicorn, HTML/CSS/JavaScript
+- **Testing:** `pytest`, `httpx` (`TestClient`), Node.js (optional JS DOM harness)
+- **Web / UI (Stage 5):** `fastapi`, `uvicorn`, plain HTML/CSS/vanilla JavaScript (Canvas & SVG)
 
 ## 4. Dataset Description
 
@@ -74,6 +74,17 @@ DigiPlus/
 ├── requirements.txt
 ├── README.md
 ├── run_all.py                # Single command to run Stages 1-4 sequentially
+├── api/
+│   ├── __init__.py
+│   ├── main.py               # FastAPI app & static console mounting
+│   ├── routes.py             # Read-only /api/* endpoints & DB dependency injection
+│   ├── schemas.py            # Pydantic response schemas
+│   ├── services.py           # Read-only MongoDB query & aggregation services
+│   └── time_utils.py         # UTC ISO formatting & 5-minute time-axis helpers
+├── static/
+│   ├── index.html            # Dark-mode NOC engineer console
+│   ├── styles.css            # Accessible dark NOC styling & responsive layout
+│   └── app.js                # Vanilla JS Canvas heatmap, SVG charts, IST formatting
 ├── scripts/
 │   ├── run_pipeline.py       # CLI entrypoint for Stage 1 ingestion
 │   ├── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
@@ -101,7 +112,9 @@ DigiPlus/
     ├── test_stage1.py        # Stage 1 unit and integration tests
     ├── test_stage2.py        # Stage 2 unit and integration tests
     ├── test_stage3.py        # Stage 3 unit and integration tests
-    └── test_stage4.py        # Stage 4 unit and integration tests
+    ├── test_stage4.py        # Stage 4 unit and integration tests
+    ├── test_stage5_api.py    # Stage 5 FastAPI endpoint & edge-case tests
+    └── test_stage5_frontend.py # Stage 5 static asset & JS DOM behavior tests
 ```
 
 ## 7. Installation Instructions
@@ -181,6 +194,14 @@ To run Stages 1–4 idempotently without dropping existing `readings`:
 python run_all.py
 ```
 
+Start the Stage 5 FastAPI backend and NOC Engineer Console:
+
+```bash
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+Open the console at `http://127.0.0.1:8000/` (interactive API docs at `http://127.0.0.1:8000/docs`).
+
 ## 11. How to Configure Workers
 
 Set `WORKERS` in `.env` or pass `--workers N` on the CLI:
@@ -232,11 +253,34 @@ python -m pytest -v
 
 ## 14. API Documentation
 
-Pending Stage 5 (FastAPI endpoints).
+The FastAPI backend (`api/`) is strictly **read-only**—it reads precomputed Stage 1–4 MongoDB collections without modifying data or rerunning detection rules. All API timestamps are machine-readable UTC ISO-8601 strings (`Z`) while the console formats every timestamp in **IST (`Asia/Kolkata`)**.
 
-## 15. Dashboard Screenshots
+| Endpoint | MongoDB Collections Used | Purpose & Response Behavior |
+| --- | --- | --- |
+| `GET /api/summary` | `analytics_summary`, `readings` (min/max `ts`) | Returns stored clean reading count, total traffic (bytes & GB), unplanned/planned incident counts, mean PRB, sleeping cell counts/IDs, and dataset/freshness timestamps. Returns HTTP `404` if summary has not been generated yet. |
+| `GET /api/incidents` | `incidents` | Returns stored site-level incidents sorted **unplanned first**, then **planned**, ordered chronologically by `start_ts`, including affected cell IDs, duration, and maintenance ticket/reason. |
+| `GET /api/sleeping-cells` | `sleeping_cells` | Aggregates stored Stage 4 window documents into **one entry per sleeping cell**, summing total sleeping duration (excluding gaps between separate windows) and merging Day 1 vs Day 2 traffic, `rrc_conn`, `call_attempts`, and peer evidence. |
+| `GET /api/heatmap` | `readings`, `incidents`, `sleeping_cells`, `cells.csv` | Returns compact 576-character status strings for all 480 cells (`cell_count`, `slot_count`, `dimensions_valid`, `time_axis`, `rows`) for the HTML Canvas matrix. |
+| `GET /api/data-gaps` | `readings`, `cells.csv` | Finds consecutive 5-minute slots where **all** cells of a site lack readings, grouping them into intervals labeled `"No data — not counted as an outage"`. Never classified or counted as outages. |
 
-Pending Stage 5 (HTML/CSS/JS monitoring console).
+Database connectivity errors return HTTP `503 Service Unavailable`.
+
+## 15. Console Features & Heatmap Semantics
+
+- **NOC Engineer Console (`static/index.html`, `static/styles.css`, `static/app.js`):**
+  - Dark NOC theme (`#0D1117` / `#151B23`), plain HTML/CSS/vanilla JS (no build step or frontend framework), `tabular-nums`, IST (`Asia/Kolkata`) formatting via `Intl.DateTimeFormat`, safe DOM rendering without `innerHTML`, independent endpoint error banners with Retry actions.
+  - **Shift Header & 6 Summary Cards:** Dataset IST window, processing freshness timestamp, API load status, and cards for Clean Readings, Total Traffic (GB), Unplanned Incidents, Planned Incidents, Mean PRB, and Sleeping Cells.
+  - **Incident Queue:** Unplanned-first table with classification filter, sort controls, site/cell search, clickable affected-cell chips, and one-click matrix navigation.
+  - **480 × 576 Canvas Heatmap:** Offscreen-cached HTML Canvas matrix with sticky site-grouped cell labels, synchronized IST time axis, hover tooltip with incident/sleeping evidence, selection highlight box, and 5 color + pattern-coded statuses (accessible for color-vision deficiency):
+    1. `0` — **Missing** (slate + hollow horizontal tick): no reading exists for `(cell_id, slot_ts)`. Never treated as Down.
+    2. `3` — **Planned** (cobalt blue + diagonal stripe): reading exists inside a stored planned maintenance incident.
+    3. `2` — **Down** (crimson + X crosshatch): reading exists with `avail_sec == 0` outside planned maintenance.
+    4. `4` — **Sleeping** (amber + dotted pattern): reading exists inside a confirmed Stage 4 sleeping-cell window.
+    5. `1` — **Up** (muted teal-green solid): reading exists and is none of the above.
+  - **Confirmed Sleeping Cells:** One merged card per cell showing overall IST span, individual window jump buttons, total sleeping duration (excluding gaps), inline SVG Day 1 vs Day 2 traffic drop comparison, RRC & Call Attempts deltas, and peer traffic breakdown.
+  - **Site Telemetry Data Gaps:** Dedicated section (separate from incidents) showing site-wide missing intervals labeled `No data — not counted as an outage`.
+
+*(Browser screenshots were not captured during verification because Chrome remote debugging was not active on the host; endpoint and JS DOM/Canvas verification were executed via `httpx`, FastAPI `TestClient`, and Node.js.)*
 
 ## 16. Data Dictionary Correction
 
@@ -309,10 +353,14 @@ Pending Stage 5 (HTML/CSS/JS monitoring console).
 
   - **End-to-end runner & tests:** `run_all.py` executes Stages 1–4 sequentially; 42/42 tests pass across `tests/test_stage1.py`–`tests/test_stage4.py`.
 
+- **Stage 5:**
+  - Read-only FastAPI backend (`api/main.py`, `api/routes.py`, `api/services.py`, `api/schemas.py`, `api/time_utils.py`) exposing `/api/summary`, `/api/incidents`, `/api/sleeping-cells`, `/api/heatmap`, and `/api/data-gaps`.
+  - Dark NOC engineer console (`static/index.html`, `static/styles.css`, `static/app.js`) with 6 summary cards, filterable/sortable incident queue, high-DPI Canvas 480 × 576 heatmap with 5 color+pattern states, merged sleeping-cell diagnostics with SVG traffic drop charts, and site-wide data-gap reporting in IST (`Asia/Kolkata`).
+  - Stage 5 API and frontend tests (`tests/test_stage5_api.py`, `tests/test_stage5_frontend.py`; 47/47 total tests passing across Stages 1–5).
+
 ## 19. Features Not Implemented / Cut
 
-- Stage 5: FastAPI REST endpoints and dark-mode HTML/CSS/JS dashboard with 480 × 576 heatmap.
-- Stage 6: Full end-to-end test suite, final benchmark comparison, and final verification.
+- Stage 6: Final performance benchmark comparison, any final change-request integration, and final project verification.
 
 ## 20. Performance Benchmark
 
