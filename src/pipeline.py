@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import logging
 import multiprocessing as mp
+import queue
 import time
 
 from src.config import Settings
@@ -14,6 +15,23 @@ from src.storage import ensure_stage1_indexes, get_mongo_client
 from src.worker import worker_process
 
 logger = logging.getLogger(__name__)
+
+
+def _put_or_abort_on_worker_failure(
+    target_queue: mp.Queue,
+    item: list[CleanReading] | None,
+    proc: mp.Process,
+) -> None:
+    """Put item into a bounded worker queue without deadlocking if the worker crashes."""
+    while True:
+        try:
+            target_queue.put(item, timeout=0.5)
+            return
+        except queue.Full:
+            if not proc.is_alive():
+                raise RuntimeError(
+                    f"Worker {proc.name} terminated unexpectedly with exit code {proc.exitcode}"
+                ) from None
 
 
 @dataclass(frozen=True)
@@ -86,28 +104,40 @@ def run_stage1_pipeline(
             batch = worker_batches[worker_id]
             batch.append(reading)
             if len(batch) >= settings.batch_size:
-                queues[worker_id].put(batch)
+                _put_or_abort_on_worker_failure(
+                    queues[worker_id], batch, processes[worker_id]
+                )
                 worker_batches[worker_id] = []
 
         # Flush remaining partial batches and signal EOF to each worker.
         for worker_id, batch in enumerate(worker_batches):
             if batch:
-                queues[worker_id].put(batch)
-            queues[worker_id].put(None)
+                _put_or_abort_on_worker_failure(
+                    queues[worker_id], batch, processes[worker_id]
+                )
+            _put_or_abort_on_worker_failure(
+                queues[worker_id], None, processes[worker_id]
+            )
+
+        # Join workers BEFORE draining stats_queue so a crashed worker cannot hang get().
+        for proc in processes:
+            proc.join()
+            if proc.exitcode != 0:
+                raise RuntimeError(
+                    f"Worker {proc.name} exited with non-zero code {proc.exitcode}"
+                )
+
+        worker_stats = [stats_queue.get(timeout=5.0) for _ in range(settings.workers)]
     except Exception:
         for proc in processes:
             if proc.is_alive():
                 proc.terminate()
+            proc.join(timeout=2.0)
         raise
-
-    worker_stats = [stats_queue.get() for _ in range(settings.workers)]
-
-    for proc in processes:
-        proc.join()
-        if proc.exitcode != 0:
-            raise RuntimeError(
-                f"Worker {proc.name} exited with non-zero code {proc.exitcode}"
-            )
+    finally:
+        for q in queues:
+            q.close()
+        stats_queue.close()
 
     duplicates_resolved = sum(s["duplicates_resolved"] for s in worker_stats)
     clean_rows_written = sum(s["finalized_written"] for s in worker_stats)

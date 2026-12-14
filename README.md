@@ -6,7 +6,7 @@ RECEIPT: <GENERATE_AFTER_COMPLETION>
 
 **Mobile Network KPI Analytics & Incident Detection Pipeline** processes 48 hours of 5-minute mobile network KPI telemetry across 480 cells (160 sites), deduplicates late-arriving and duplicate readings, computes traffic and vendor-normalized PRB metrics, detects cell/site incidents against maintenance windows, identifies suspected sleeping cells, and presents results via FastAPI and an HTML/CSS/JS monitoring console.
 
-The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries. **Stage 4** detects Day 2 sleeping cells against Day 1 baselines with strict 5-minute traffic validity, same-site peer validation, near-miss inspection reporting, and a single `run_all.py` end-to-end runner for Stages 1–4. **Stage 5 (current)** adds a read-only FastAPI backend and a dark-mode HTML/CSS/JavaScript NOC engineer console with a 480 × 576 Canvas heatmap, IST display, sleeping-cell charts, and site-wide data-gap reporting.
+The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries. **Stage 4** detects Day 2 sleeping cells against Day 1 baselines with strict 5-minute traffic validity, same-site peer validation, near-miss inspection reporting, and a single `run_all.py` end-to-end runner for Stages 1–4. **Stage 5** adds a read-only FastAPI backend and a dark-mode HTML/CSS/JavaScript NOC engineer console with a 480 × 576 Canvas heatmap, IST display, sleeping-cell charts, and site-wide data-gap reporting. **Stage 6 (final)** completes full-dataset 1-worker vs 4-worker parity validation, idempotency hash verification, worker-crash recovery hardening, repeated performance benchmarking, and business-rule traceability.
 
 ## 2. Architecture Diagram
 
@@ -89,7 +89,8 @@ DigiPlus/
 │   ├── run_pipeline.py       # CLI entrypoint for Stage 1 ingestion
 │   ├── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
 │   ├── run_stage3.py         # CLI entrypoint for Stage 3 incident detection
-│   └── run_stage4.py         # CLI entrypoint for Stage 4 sleeping-cell detection
+│   ├── run_stage4.py         # CLI entrypoint for Stage 4 sleeping-cell detection
+│   └── verify_stage6.py      # Stage 6 1-vs-4 worker parity, idempotency, & benchmark suite
 ├── src/
 │   ├── __init__.py
 │   ├── config.py             # Pydantic settings (workers, queues, MongoDB, Stage 4 thresholds)
@@ -114,7 +115,8 @@ DigiPlus/
     ├── test_stage3.py        # Stage 3 unit and integration tests
     ├── test_stage4.py        # Stage 4 unit and integration tests
     ├── test_stage5_api.py    # Stage 5 FastAPI endpoint & edge-case tests
-    └── test_stage5_frontend.py # Stage 5 static asset & JS DOM behavior tests
+    ├── test_stage5_frontend.py # Stage 5 static asset & JS DOM behavior tests
+    └── test_stage6.py        # Stage 6 worker-crash recovery, abort, & canonical parity tests
 ```
 
 ## 7. Installation Instructions
@@ -358,44 +360,104 @@ Database connectivity errors return HTTP `503 Service Unavailable`.
   - Dark NOC engineer console (`static/index.html`, `static/styles.css`, `static/app.js`) with 6 summary cards, filterable/sortable incident queue, high-DPI Canvas 480 × 576 heatmap with 5 color+pattern states, merged sleeping-cell diagnostics with SVG traffic drop charts, and site-wide data-gap reporting in IST (`Asia/Kolkata`).
   - Stage 5 API and frontend tests (`tests/test_stage5_api.py`, `tests/test_stage5_frontend.py`; 47/47 total tests passing across Stages 1–5).
 
-## 19. Features Not Implemented / Cut
+- **Stage 6:**
+  - Hardened worker-crash detection in `src/pipeline.py` (`_put_or_abort_on_worker_failure`, join-before-drain `stats_queue`, queue cleanup) so dead workers fail fast instead of hanging.
+  - Reproducible full-dataset Stage 6 validation & benchmarking script (`scripts/verify_stage6.py`) and regression tests (`tests/test_stage6.py`; 50/50 total tests passing across Stages 1–6).
 
-- Stage 6: Final performance benchmark comparison, any final change-request integration, and final project verification.
+## 19. Known Limitations & Features Cut
 
-## 20. Performance Benchmark
+- **Docker CLI unavailable on test host:** `docker-compose.yml` is provided and verified structurally, while all live execution/benchmarks ran against the local MongoDB `8.2.1` Windows service on `localhost:27017`.
+- **Automated live Chrome screenshots:** Chrome DevTools remote debugging was not active on the host during verification, so frontend rendering/interaction was verified via `FastAPI TestClient`, live HTTP checks, and a Node.js DOM/Canvas execution harness rather than headless Chrome screenshots.
+- **Change-request outputs (A6/A7):** No post-baseline change request was issued in this project sequence; all rules remain modular in `src/metrics.py`, `src/incidents.py`, and `src/sleeping_cells.py` so rule updates require no pipeline rewrite.
 
-Actual measured **Stage 1** runs on `kpi_5min.csv` (279,007 raw rows -> 273,563 clean readings, 5,444 duplicates resolved, `batch_size=1000`, `queue_maxsize=16`, local MongoDB 8.2.1):
+## 20. Performance Benchmark, Parity & Traceability
 
-| Configuration | Elapsed Time | Throughput | Clean Readings in MongoDB |
+### Environment
+- **OS / CPU:** Windows, `AMD64`, `12` logical CPU cores
+- **Python:** `3.14.3`
+- **MongoDB:** `8.2.1` (`mongodb://localhost:27017`)
+- **Dataset:** `kpi_5min.csv` (`279,007` raw rows, `18,707,692` bytes -> `273,563` clean readings), `cells.csv` (`480` cells / `160` sites), `maintenance.csv` (`10` windows)
+
+### Pipeline Performance (Real Dataset, `scripts/verify_stage6.py`)
+
+*Throughput formula: `processed_rows / elapsed_seconds`. Cold runs drop the database/collections before execution; warm rerun runs over existing collections and indexes without dropping.*
+
+| Stage / Run | Workers | Cache State | Input / Processed Rows | Elapsed (Median / Run) | Throughput |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Stage 1 (clean drop) | 1 | Cold drop | 279,007 raw (273,563 clean) | 43.88s | 6,358.5 raw rows/s |
+| Stage 1 (clean drop, median of 2) | 4 | Cold drop | 279,007 raw (273,563 clean) | 15.18s (14.63s, 15.72s) | 18,385.8 raw rows/s |
+| Stage 1 (idempotent rerun) | 4 | Warm upsert | 279,007 raw (273,563 clean) | 12.05s | 23,152.2 raw rows/s |
+| Stage 2 (clean run, median of 2) | — | Cold drop | 273,563 readings | 18.05s (17.31s, 18.78s) | 15,156.8 rows/s |
+| Stage 2 (idempotent rerun) | — | Warm update | 273,563 readings | 13.18s | 20,762.0 rows/s |
+| Stage 3 (clean run, median of 2) | — | Cold drop | 273,563 readings | 1.28s (1.27s, 1.30s) | 212,982.7 rows/s |
+| Stage 4 (clean run, median of 2) | — | Cold drop | 273,563 readings | 2.19s (2.15s, 2.23s) | 125,057.9 rows/s |
+| **Full Stages 1–4 (median of 2)** | **4** | **Cold drop** | **279,007 -> 273,563** | **36.73s** (35.39s, 38.06s) | — |
+| **Full Stages 1–4 (1 worker)** | **1** | **Cold drop** | **279,007 -> 273,563** | **63.61s** | — |
+| **Full Stages 1–4 (idempotent rerun)** | **4** | **Warm** | **279,007 -> 273,563** | **28.53s** | — |
+
+### API & Frontend Load Benchmarks (Production MongoDB, 3-Run Median)
+
+| Endpoint / Operation | HTTP Status | Median Latency | Payload Size |
+| --- | ---: | ---: | ---: |
+| `GET /` (`static/index.html`) | 200 | 3.89 ms | 10,244 bytes |
+| `GET /api/summary` | 200 | 120.35 ms | 584 bytes |
+| `GET /api/incidents` | 200 | 5.40 ms | 15,474 bytes |
+| `GET /api/sleeping-cells` | 200 | 4.52 ms | 8,906 bytes |
+| `GET /api/data-gaps` | 200 | 833.93 ms | 447 bytes |
+| `GET /api/heatmap` (480 × 576 matrix) | 200 | 1,252.40 ms | 364,912 bytes |
+| Frontend parallel 5-API load (`uvicorn` on localhost) | 200 | 1,313.47 ms | — |
+| Frontend full initial load (HTML/CSS/JS + 5 APIs) | 200 | 1,320.03 ms | — |
+
+### 1-Worker vs 4-Worker Consistency (Full Dataset, Isolated DBs)
+
+| Metric | 1 Worker | 4 Workers | Match |
+| --- | ---: | ---: | --- |
+| Clean readings (A1) | 273,563 | 273,563 | PASS |
+| Total traffic GB (A2) | 69,178.45 | 69,178.45 | PASS |
+| Mean PRB % (A4) | 42.08 | 42.08 | PASS |
+| Counter restarts | 88 | 88 | PASS |
+| Cell incidents | 54 | 54 | PASS |
+| Merged site incidents | 26 | 26 | PASS |
+| Planned incidents | 7 | 7 | PASS |
+| Unplanned incidents (A3) | 19 | 19 | PASS |
+| Sleeping cells (A5) | 6 | 6 | PASS |
+| Sleeping windows | 8 | 8 | PASS |
+| Site-wide data gaps | 2 | 2 | PASS |
+
+Canonical SHA-256 verification (`scripts/verify_stage6.py`): `readings_hash` (`aefc56c47ae3`), `incidents_hash` (`752e932f6989`), `sleeping_hash` (`a916aa0020e4`), `summary_hash` (`191e11d10d17`), `incidents_api_hash` (`a387a2775f2d`), `sleeping_api_hash` (`40ffb4b7e1e6`), `gaps_api_hash` (`0fe01ed37e82`), and `heatmap_hash` (`4aaf54e25dd7`) all matched identically (`match=True`) between 1 worker, 4 workers, and the idempotent rerun without dropping collections.
+
+### Configuration Reference (`src/config.py` / `.env`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MONGO_URI` | `mongodb://localhost:27017` | MongoDB connection string |
+| `MONGO_DB_NAME` | `digiplus_kpi` | Target MongoDB database |
+| `WORKERS` | `4` | Stage 1 worker process count |
+| `BATCH_SIZE` | `1000` | Rows per site-routed worker batch |
+| `QUEUE_MAXSIZE` | `16` | Max queued batches per worker |
+| `WATERMARK_SECONDS` | `7200` | 2-hour slot finalization watermark |
+| `KPI_CSV_PATH` / `CELLS_CSV_PATH` / `MAINTENANCE_CSV_PATH` | `*.csv` | Input dataset paths |
+| `SLEEPING_SLOT_MINUTES` | `5` | Slot width in minutes |
+| `SLEEPING_TRAFFIC_RATIO_THRESHOLD` | `0.05` | Max Day 2 / Day 1 ratio (`< 5%`) |
+| `SLEEPING_MIN_DAY1_BUSY_TRAFFIC_BYTES` | `50000000` | Min Day 1 valid 5-min traffic (50 MB) |
+| `SLEEPING_MIN_CONSECUTIVE_SLOTS` | `6` | Min consecutive qualifying slots (30 min) |
+| `SLEEPING_MIN_NEAR_MISS_SLOTS` | `2` | Min slots grouped for near-miss inspection |
+| `SLEEPING_PEER_MIN_AVG_TRAFFIC_BYTES` | `25000000` | Min peer avg traffic/slot (25 MB) |
+| `SLEEPING_MIN_ACTIVE_PEERS` | `1` | Min active non-self site peers |
+| `SLEEPING_MIN_ACTIVE_PEER_RATIO` | `0.5` | Min active fraction of site peers |
+
+### Business-Rule Traceability Checklist
+
+| Area | Rule | Status | Supporting Verification |
 | --- | --- | --- | --- |
-| 1 worker (clean drop) | 44.94s | 6,208.7 rows/s | 273,563 |
-| 4 workers (clean drop) | 14.11s | 19,777.3 rows/s | 273,563 |
-| 4 workers (idempotent rerun) | 12.13s | 22,992.3 rows/s | 273,563 |
-
-Actual measured **Stage 2** run on `digiplus_kpi.readings` (273,563 clean readings, `batch_size=2000`):
-
-- **Readings processed:** `273,563` (run 1: `18.55s`; idempotent rerun: `12.63s`)
-- **Valid PRB readings included:** `272,150` (`1,413` empty PRB values excluded)
-- **Counter restarts detected:** `88`
-- **A2 — Total traffic:** `69,178.45 GB` (`69,178,451,261,132 bytes`)
-- **A4 — Mean PRB:** `42.08%`
-
-Actual measured **Stage 3** run on `digiplus_kpi` (273,563 clean readings, 480 cells, 10 maintenance windows):
-
-- **Processing time:** `1.17s` (run 1), `1.13s` (idempotent rerun, `0` stale removed)
-- **Cell-level incidents detected:** `54`
-- **Merged site-level incidents:** `26`
-- **Planned maintenance incidents:** `7`
-- **A3 — Unplanned incidents:** `19`
-- **Decommissioned cells in metadata:** `4` (0 incidents generated at/after decommissioning)
-
-Actual measured **Stage 4** run on `digiplus_kpi` (`2.20s` standalone / `2.12s` via `run_all.py`):
-
-- **A5 — Confirmed sleeping cells (`6`):** `MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1` (`8` confirmed windows)
-- **Near-miss windows (`3`):**
-  - `MH6499-2` (`11:15Z -> 11:25Z`, 2 slots): insufficient consecutive slots (`2 < 6`)
-  - `MH7126-2` (`09:35Z -> 09:55Z`, 4 slots): insufficient consecutive slots (`4 < 6`)
-  - `MH7523-2` (`21:30Z -> 22:10Z`, 8 slots): Day 1 not busy enough (`avg 3,967,416 B < 50,000,000 B`)
-- **Full Stages 1–4 end-to-end (`python run_all.py --drop-existing --quiet-stage4`):** `34.51s` total (`Stage 1: 14.14s`, `Stage 2: 17.14s`, `Stage 3: 1.09s`, `Stage 4: 2.12s`).
-
-*(Final full-pipeline benchmarks across all stages will be updated in Stage 6.)*
+| Ingestion | R1: Deduplicate `(cell_id, ts)` by highest `ingest_seq` | PASS | `src/deduplicator.py`, `tests/test_stage1.py`, `scripts/verify_stage6.py` (5,444 duplicates resolved) |
+| Ingestion | R2: 2-hour watermark (`> 7200s`) for late rows | PASS | `src/deduplicator.py::is_slot_finalized`, `tests/test_stage1.py` |
+| Ingestion | Deterministic site routing, bounded queues, ~1,000 batches, EOF flush | PASS | `src/router.py`, `src/pipeline.py`, `tests/test_stage1.py`, `tests/test_stage6.py` |
+| Traffic | R3: First reading `0`, normal delta, counter restart = current, decimal GB (`1e9`) | PASS | `src/metrics.py`, `tests/test_stage2.py`, `scripts/verify_stage6.py` (`69,178.45 GB`, `88` restarts) |
+| Incidents | R4: Down only when `avail_sec == 0`; missing is not down | PASS | `src/incidents.py::is_down_slot`, `tests/test_stage3.py` |
+| Incidents | R5: `>= 2` consecutive slots; missing breaks run; overlapping site merge; touching kept separate | PASS | `src/incidents.py`, `tests/test_stage3.py` (`54` cell -> `26` merged site incidents) |
+| Incidents | R6: IST (`-5h30m`) to UTC; planned iff fully inside maintenance window | PASS | `src/incidents.py`, `tests/test_stage3.py` (`7` planned, `19` unplanned) |
+| PRB | R7: Vendor-based (`CHARLIE * 100`, `ALPHA`/`BRAVO` unchanged), 0–100 bounds, empty excluded | PASS | `src/metrics.py::normalize_prb`, `tests/test_stage2.py` (`272,150` valid, `42.08%`) |
+| Decommissioning | Readings kept in traffic/counts; incidents & sleeping detections excluded at/after `decommissioned_at` | PASS | `src/incidents.py`, `src/sleeping_cells.py`, `tests/test_stage2.py`, `tests/test_stage3.py`, `tests/test_stage4.py` |
+| Sleeping Cells | Strict 5-min delta (no gap interpolation), Day 1 vs Day 2, `< 5%`, Day 1 busy, `>= 6` slots, active peers, quiet cells excluded, RRC & call-attempts evidence | PASS | `src/sleeping_cells.py`, `tests/test_stage4.py` (`6` confirmed cells, `8` windows, `3` near misses) |
+| API & Console | Read-only 5 endpoints, 480 × 576 heatmap, 5 distinct color+pattern states, missing != down, site-wide data gaps excluded from outages, IST display, merged sleeping windows | PASS | `api/services.py`, `static/app.js`, `tests/test_stage5_api.py`, `tests/test_stage5_frontend.py`, `scripts/verify_stage6.py` |

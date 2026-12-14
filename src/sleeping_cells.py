@@ -282,7 +282,7 @@ def detect_sleeping_cells(
 
     if day2_start is None:
         all_timestamps = [
-            ts for cell_slots in traffic_by_cell.values() for ts in cell_slots.keys()
+            ts for cell_slots in traffic_by_cell.values() for ts in cell_slots
         ]
         if not all_timestamps:
             return []
@@ -302,7 +302,7 @@ def detect_sleeping_cells(
         if not cell_slots:
             continue
 
-        day2_timestamps = sorted(ts for ts in cell_slots.keys() if ts >= day2_start)
+        day2_timestamps = sorted(ts for ts in cell_slots if ts >= day2_start)
         busy_run: list[tuple[SlotTrafficRecord, SlotTrafficRecord]] = []
         quiet_run: list[tuple[SlotTrafficRecord, SlotTrafficRecord]] = []
 

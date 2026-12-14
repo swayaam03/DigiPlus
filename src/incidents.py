@@ -131,9 +131,7 @@ def detect_cell_down_runs(
             _flush_run()
             continue
 
-        if not run_slots:
-            run_slots.append(slot_ts)
-        elif slot_ts == run_slots[-1] + SLOT_DURATION:
+        if not run_slots or slot_ts == run_slots[-1] + SLOT_DURATION:
             run_slots.append(slot_ts)
         else:
             # Missing slot / timestamp gap breaks the consecutive run.

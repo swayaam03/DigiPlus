@@ -9,7 +9,7 @@ import pytest
 from src.config import Settings
 from src.deduplicator import SlotBuffer, is_slot_finalized, resolve_duplicate
 from src.metadata import load_cell_metadata
-from src.models import CellMetadata, CleanReading, parse_utc_timestamp
+from src.models import CleanReading, parse_utc_timestamp
 from src.pipeline import run_stage1_pipeline
 from src.reader import stream_kpi_readings
 from src.router import route_site_to_worker

@@ -1,8 +1,7 @@
 """Stage 5 frontend verification tests (static delivery, safety checks, and Node.js DOM behavior)."""
 
-import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
