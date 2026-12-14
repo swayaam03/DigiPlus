@@ -6,7 +6,7 @@ RECEIPT: <GENERATE_AFTER_COMPLETION>
 
 **Mobile Network KPI Analytics & Incident Detection Pipeline** processes 48 hours of 5-minute mobile network KPI telemetry across 480 cells (160 sites), deduplicates late-arriving and duplicate readings, computes traffic and vendor-normalized PRB metrics, detects cell/site incidents against maintenance windows, identifies suspected sleeping cells, and presents results via FastAPI and an HTML/CSS/JS monitoring console.
 
-The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3 (current)** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries.
+The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics. **Stage 3** detects cell outages, merges overlapping site-level incidents under half-open `[start, end)` semantics, classifies incidents against IST-to-UTC maintenance windows, and enforces decommissioning boundaries. **Stage 4 (current)** detects Day 2 sleeping cells against Day 1 baselines with strict 5-minute traffic validity, same-site peer validation, near-miss inspection reporting, and a single `run_all.py` end-to-end runner for Stages 1–4.
 
 ## 2. Architecture Diagram
 
@@ -73,13 +73,15 @@ DigiPlus/
 ├── docker-compose.yml
 ├── requirements.txt
 ├── README.md
+├── run_all.py                # Single command to run Stages 1-4 sequentially
 ├── scripts/
 │   ├── run_pipeline.py       # CLI entrypoint for Stage 1 ingestion
 │   ├── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
-│   └── run_stage3.py         # CLI entrypoint for Stage 3 incident detection
+│   ├── run_stage3.py         # CLI entrypoint for Stage 3 incident detection
+│   └── run_stage4.py         # CLI entrypoint for Stage 4 sleeping-cell detection
 ├── src/
 │   ├── __init__.py
-│   ├── config.py             # Pydantic settings (workers, queues, MongoDB, CSV paths)
+│   ├── config.py             # Pydantic settings (workers, queues, MongoDB, Stage 4 thresholds)
 │   ├── models.py             # Dataclasses and UTC/float parsing helpers
 │   ├── metadata.py           # cells.csv loader
 │   ├── reader.py             # Streaming csv.DictReader (no pandas)
@@ -87,16 +89,19 @@ DigiPlus/
 │   ├── deduplicator.py       # SlotBuffer, R1 duplicate resolution, R2 2-hour watermark
 │   ├── metrics.py            # Pure R3 traffic delta and R7 PRB normalization rules
 │   ├── incidents.py          # Pure R4/R5/R6 down-slot, merging, and maintenance rules
-│   ├── storage.py            # MongoDB index setup, bulk upserts, incidents & summary sync
+│   ├── sleeping_cells.py     # Pure Stage 4 sleeping-cell & near-miss detection rules
+│   ├── storage.py            # MongoDB index setup, bulk upserts, incidents/sleeping sync
 │   ├── worker.py             # Multiprocessing worker process loop
 │   ├── pipeline.py           # Coordinator orchestrating reader, queues, and workers
 │   ├── stage2_processor.py   # Streaming MongoDB cursor -> bulk Stage 2 updater
-│   └── stage3_processor.py   # Streaming Stage 3 incident detector & classifier
+│   ├── stage3_processor.py   # Streaming Stage 3 incident detector & classifier
+│   └── stage4_processor.py   # Streaming Stage 4 sleeping-cell detector & reporter
 └── tests/
     ├── __init__.py
     ├── test_stage1.py        # Stage 1 unit and integration tests
     ├── test_stage2.py        # Stage 2 unit and integration tests
-    └── test_stage3.py        # Stage 3 unit and integration tests
+    ├── test_stage3.py        # Stage 3 unit and integration tests
+    └── test_stage4.py        # Stage 4 unit and integration tests
 ```
 
 ## 7. Installation Instructions
@@ -158,6 +163,24 @@ python scripts/run_stage3.py
 
 Stage 3 is idempotent and cleans up any stale incident documents safely while preserving `readings` and Stage 2 `analytics_summary` metrics.
 
+Run Stage 4 (sleeping-cell detection, candidate & near-miss console inspection, and MongoDB sync):
+
+```bash
+python scripts/run_stage4.py
+```
+
+Run all Stages 1–4 sequentially in one command:
+
+```bash
+python run_all.py --drop-existing
+```
+
+To run Stages 1–4 idempotently without dropping existing `readings`:
+
+```bash
+python run_all.py
+```
+
 ## 11. How to Configure Workers
 
 Set `WORKERS` in `.env` or pass `--workers N` on the CLI:
@@ -188,11 +211,12 @@ python -m pytest -v
   - `traffic_bytes` (`int`): download bytes carried during the 5-minute slot (`0` on first reading, `current - previous` normally, `current` on counter restart).
   - `normalized_prb` (`float | null`): vendor-normalized PRB utilization (`0–100`), or `null` when `prb_util_raw` is missing.
 
-### `analytics_summary` collection (Stage 2 + Stage 3)
+### `analytics_summary` collection (Stage 2 + Stage 3 + Stage 4)
 
 - **Document `_id`:** `"kpi_summary"`
 - **Stage 2 fields:** `total_traffic_bytes`, `total_traffic_gb`, `mean_prb`, `readings_processed`, `prb_readings_included`, `counter_restarts`, `updated_at`.
 - **Stage 3 fields added (via `$set`, preserving Stage 2 fields):** `cell_incidents_count`, `site_incidents_count`, `planned_incidents_count`, `unplanned_incidents_count` (A3), `decommissioned_cells_count`, `stage3_updated_at`.
+- **Stage 4 fields added (via `$set`, preserving Stage 2–3 fields):** `sleeping_cells_count`, `sleeping_cell_ids`, `sleeping_cells_csv` (A5), `sleeping_windows_count`, `near_miss_windows_count`, `stage4_updated_at`.
 
 ### `incidents` collection (Stage 3)
 
@@ -200,9 +224,11 @@ python -m pytest -v
 - **Secondary index:** `{ classification: 1 }` (`idx_classification`).
 - **Document fields:** `incident_id`, `site_id`, `start_ts` (UTC), `end_ts` (UTC), `duration_minutes`, `classification` (`"planned"` or `"unplanned"`), `maintenance_ticket` (`str | null`), `contributing_cell_ids`, `cell_incidents` (list of contributing cell-level `{ cell_id, start_ts, end_ts, duration_minutes, slot_count }`), `created_at`, `updated_at`.
 
-### `sleeping_cells` collection
+### `sleeping_cells` collection (Stage 4)
 
-Pending Stage 4 (`sleeping_cells`).
+- **Primary key `_id`:** Deterministic `"{cell_id}_{YYYYMMDDTHHMMSSZ}_{YYYYMMDDTHHMMSSZ}"`.
+- **Secondary indexes:** `{ cell_id: 1, start: 1 }` (`idx_cell_start`) and `{ site_id: 1 }` (`idx_sleeping_site`).
+- **Document fields:** `cell_id`, `site_id`, `start` (UTC), `end` (UTC), `duration_minutes`, `consecutive_slots`, `day1_traffic_bytes`, `day2_traffic_bytes`, `day1_average_traffic_bytes`, `day2_average_traffic_bytes`, `traffic_ratio`, `rrc_conn_evidence` (`day1_total`, `day2_total`, `day1_avg`, `day2_avg`, `day1_values`, `day2_values`), `call_attempts_evidence` (`day1_total`, `day2_total`, `day1_avg`, `day2_avg`, `day1_values`, `day2_values`), `peer_evidence` (`total_peers`, `active_peers`, `active_peer_ratio`, `passed`, `peers`), `is_decommissioned`, `reason`, `thresholds`, `created_at`, `updated_at`.
 
 ## 14. API Documentation
 
@@ -254,9 +280,37 @@ Pending Stage 5 (HTML/CSS/JS monitoring console).
   - Streaming MongoDB cursor sorted by `(cell_id, ts)` with deterministic incident IDs, stale-record cleanup, and preserved Stage 2 summary fields (`src/stage3_processor.py`, `src/storage.py`, `scripts/run_stage3.py`).
   - Comprehensive Stage 3 unit & integration tests (`tests/test_stage3.py`; 29/29 total tests passing across Stages 1–3).
 
+- **Stage 4:**
+  - **Valid 5-minute traffic:** `compute_valid_five_minute_traffic()` computes counter deltas using `calculate_traffic_delta` **only** when the immediately preceding 5-minute slot exists (`ts - prev_ts == 5 min`). Slots missing their predecessor (or immediately following a gap) have `valid_traffic_bytes = None` and never produce multi-slot averages or sleeping-cell evidence, while leaving Stage 2 `readings.traffic_bytes` untouched.
+  - **Day 1 vs Day 2 comparison:** Each Day 2 slot (`avail_sec == 300`, before `decommissioned_at`) is paired with the exact same cell and time-of-day slot on Day 1. Both slots must have valid 5-minute traffic, `day1_traffic >= sleeping_min_day1_busy_traffic_bytes` (`50,000,000` B), and `day2_traffic < sleeping_traffic_ratio_threshold * day1_traffic` (`0.05`).
+  - **Consecutive-slot & peer validation:** Requires at least `6` consecutive qualifying 5-minute slots (`30` minutes, stored as `[start, end)`), broken by missing slots, invalid traffic, `avail_sec != 300`, or decommissioning. Non-self peers on the same `site_id` must satisfy `sleeping_min_active_peers >= 1` and `sleeping_min_active_peer_ratio >= 0.5` with `avg_traffic >= sleeping_peer_min_avg_traffic_bytes` (`25,000,000` B/slot).
+  - **Configuration defaults (`src/config.py`):**
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `sleeping_slot_minutes` | `5` | Slot duration in minutes |
+| `sleeping_traffic_ratio_threshold` | `0.05` | Max Day 2 / Day 1 traffic ratio (`< 5%`) |
+| `sleeping_min_day1_busy_traffic_bytes` | `50,000,000` | Min Day 1 valid 5-min traffic (50 MB; dataset Day 1 p25 = 25.2 MB, median = 146.7 MB, quiet night slots ~4 MB, sleeping baselines 225–658 MB) |
+| `sleeping_min_consecutive_slots` | `6` | Min consecutive qualifying slots (30 min) |
+| `sleeping_min_near_miss_slots` | `2` | Min busy-baseline slots grouped for near-miss inspection |
+| `sleeping_peer_min_avg_traffic_bytes` | `25,000,000` | Min peer avg 5-min traffic (25 MB) to count as active |
+| `sleeping_min_active_peers` | `1` | Min active non-self peers on site |
+| `sleeping_min_active_peer_ratio` | `0.5` | Min fraction of site peers active |
+
+  - **Confirmed vs near misses & supporting evidence:** Both confirmed windows and near misses (with exact failure reasons: `insufficient consecutive slots`, `Day 1 not busy enough`, or `insufficient peer activity`) are printed to the console along with Day 1/Day 2 `rrc_conn`, `call_attempts`, and peer traffic evidence. Example output:
+
+```text
+[1] CONFIRMED | cell=MH2400-1 site=MH2400 | 2026-12-08 03:35Z -> 07:45Z (50 slots, 250 min) | decommissioned=False
+    Traffic: Day1 total=12,675,738,591 B (avg=253,514,771.82 B/slot) | Day2 total=0 B (avg=0.00 B/slot) | ratio=0.000000
+    RRC Conn: Day1 total=1807 (avg=36.14) -> Day2 total=0 (avg=0.0) | Call Attempts: Day1 total=3540 (avg=70.8) -> Day2 total=0 (avg=0.0)
+    Peers (2/2 active): MH2400-2: avg=236,649,091 B (ACTIVE, 50 slots), MH2400-3: avg=178,348,788 B (ACTIVE, 50 slots)
+    Reason: Confirmed sleeping cell: 50 consecutive slots, Day2/Day1 ratio below 5%, 2/2 peers active
+```
+
+  - **End-to-end runner & tests:** `run_all.py` executes Stages 1–4 sequentially; 42/42 tests pass across `tests/test_stage1.py`–`tests/test_stage4.py`.
+
 ## 19. Features Not Implemented / Cut
 
-- Stage 4: Sleeping cell detection & evidence generation.
 - Stage 5: FastAPI REST endpoints and dark-mode HTML/CSS/JS dashboard with 480 × 576 heatmap.
 - Stage 6: Full end-to-end test suite, final benchmark comparison, and final verification.
 
@@ -286,5 +340,14 @@ Actual measured **Stage 3** run on `digiplus_kpi` (273,563 clean readings, 480 c
 - **Planned maintenance incidents:** `7`
 - **A3 — Unplanned incidents:** `19`
 - **Decommissioned cells in metadata:** `4` (0 incidents generated at/after decommissioning)
+
+Actual measured **Stage 4** run on `digiplus_kpi` (`2.20s` standalone / `2.12s` via `run_all.py`):
+
+- **A5 — Confirmed sleeping cells (`6`):** `MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1` (`8` confirmed windows)
+- **Near-miss windows (`3`):**
+  - `MH6499-2` (`11:15Z -> 11:25Z`, 2 slots): insufficient consecutive slots (`2 < 6`)
+  - `MH7126-2` (`09:35Z -> 09:55Z`, 4 slots): insufficient consecutive slots (`4 < 6`)
+  - `MH7523-2` (`21:30Z -> 22:10Z`, 8 slots): Day 1 not busy enough (`avg 3,967,416 B < 50,000,000 B`)
+- **Full Stages 1–4 end-to-end (`python run_all.py --drop-existing --quiet-stage4`):** `34.51s` total (`Stage 1: 14.14s`, `Stage 2: 17.14s`, `Stage 3: 1.09s`, `Stage 4: 2.12s`).
 
 *(Final full-pipeline benchmarks across all stages will be updated in Stage 6.)*

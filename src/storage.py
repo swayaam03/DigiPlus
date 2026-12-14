@@ -107,3 +107,45 @@ def update_summary_stage3(db: Database, stage3_fields: dict) -> None:
         {"$set": stage3_fields},
         upsert=True,
     )
+
+
+def ensure_stage4_indexes(db: Database) -> None:
+    """Create indexes on the sleeping_cells collection idempotently."""
+    sleeping = db["sleeping_cells"]
+    sleeping.create_index([("cell_id", ASCENDING), ("start", ASCENDING)], name="idx_cell_start")
+    sleeping.create_index([("site_id", ASCENDING)], name="idx_sleeping_site")
+
+
+def sync_sleeping_cells(db: Database, sleeping_docs: list[dict], now_utc) -> int:
+    """Idempotently upsert confirmed sleeping-cell detections and remove stale ones."""
+    sleeping = db["sleeping_cells"]
+    ensure_stage4_indexes(db)
+
+    current_ids = [doc["_id"] for doc in sleeping_docs]
+    if sleeping_docs:
+        operations = [
+            UpdateOne(
+                {"_id": doc["_id"]},
+                {
+                    "$set": {**doc, "updated_at": now_utc},
+                    "$setOnInsert": {"created_at": now_utc},
+                },
+                upsert=True,
+            )
+            for doc in sleeping_docs
+        ]
+        sleeping.bulk_write(operations, ordered=False)
+        delete_result = sleeping.delete_many({"_id": {"$nin": current_ids}})
+    else:
+        delete_result = sleeping.delete_many({})
+
+    return delete_result.deleted_count
+
+
+def update_summary_stage4(db: Database, stage4_fields: dict) -> None:
+    """Update analytics_summary with Stage 4 sleeping-cell metrics while preserving Stage 2-3 fields."""
+    db["analytics_summary"].update_one(
+        {"_id": "kpi_summary"},
+        {"$set": stage4_fields},
+        upsert=True,
+    )
