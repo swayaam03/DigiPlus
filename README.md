@@ -6,7 +6,7 @@ RECEIPT: <GENERATE_AFTER_COMPLETION>
 
 **Mobile Network KPI Analytics & Incident Detection Pipeline** processes 48 hours of 5-minute mobile network KPI telemetry across 480 cells (160 sites), deduplicates late-arriving and duplicate readings, computes traffic and vendor-normalized PRB metrics, detects cell/site incidents against maintenance windows, identifies suspected sleeping cells, and presents results via FastAPI and an HTML/CSS/JS monitoring console.
 
-The project is built incrementally across six stages. **Stage 1 (current)** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence.
+The project is built incrementally across six stages. **Stage 1** implements streaming CSV ingestion, site-partitioned multiprocessing with bounded queues, 2-hour watermark slot buffering and duplicate resolution, and idempotent MongoDB persistence. **Stage 2 (current)** adds chronological per-cell download traffic delta calculations (including counter restarts), vendor-specific PRB normalization, and persistent analytics summary metrics.
 
 ## 2. Architecture Diagram
 
@@ -58,11 +58,11 @@ Input CSVs live in the project root (excluded from Git via `.gitignore`):
 
 - **R1 — Duplicate readings:** Retain at most one reading per `(cell_id, ts)` slot, selecting the row with the highest `ingest_seq`. *(Implemented in Stage 1)*
 - **R2 — Late arrivals:** Rows can arrive up to 2 hours after their slot timestamp; finalize a slot only when `(newest_observed_ts - slot_ts) > 7200s`, and flush all remaining buffered slots at EOF in chronological order. *(Implemented in Stage 1)*
-- **R3 — Traffic calculation:** Running `dl_bytes_total` counter delta per cell with counter-restart handling (`1 GB = 1,000,000,000 bytes`). *(Pending Stage 2)*
+- **R3 — Traffic calculation:** Running `dl_bytes_total` counter delta per cell processed chronologically (`ts`), with `0` on the cell's first reading, `current - previous` on normal increments, and `current` on counter restarts (`current < previous`). Converted at aggregation using `1 GB = 1,000,000,000 bytes`. *(Implemented in Stage 2)*
 - **R4 — Availability:** Cell is down only when `avail_sec == 0`; missing slots are not downtime. *(Pending Stage 3)*
 - **R5 — Incidents:** At least 2 consecutive down slots for the same cell; overlapping same-site intervals `[start, end)` merge. *(Pending Stage 3)*
 - **R6 — Maintenance:** Incidents completely inside a maintenance window (IST converted to UTC via `- 5h30m`) are `planned`; others are `unplanned`. *(Pending Stage 3)*
-- **R7 — PRB utilization:** Vendor-based conversion (`CHARLIE` multiplied by 100; `ALPHA` and `BRAVO` already `0–100`), excluding empty `prb_util` values from mean. *(Pending Stage 2)*
+- **R7 — PRB utilization:** Vendor-based conversion (`CHARLIE` multiplied by 100; `ALPHA` and `BRAVO` kept as `0–100`), preserving empty `prb_util` as `None` and excluding missing values from the mean PRB denominator. *(Implemented in Stage 2)*
 
 ## 6. Project Folder Structure
 
@@ -74,7 +74,8 @@ DigiPlus/
 ├── requirements.txt
 ├── README.md
 ├── scripts/
-│   └── run_pipeline.py       # CLI entrypoint for running the pipeline
+│   ├── run_pipeline.py       # CLI entrypoint for Stage 1 ingestion
+│   └── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
 ├── src/
 │   ├── __init__.py
 │   ├── config.py             # Pydantic settings (workers, queues, MongoDB, CSV paths)
@@ -83,12 +84,15 @@ DigiPlus/
 │   ├── reader.py             # Streaming csv.DictReader (no pandas)
 │   ├── router.py             # Deterministic CRC32 site_id -> worker routing
 │   ├── deduplicator.py       # SlotBuffer, R1 duplicate resolution, R2 2-hour watermark
-│   ├── storage.py            # MongoDB index setup and bulk idempotent upserts
+│   ├── metrics.py            # Pure R3 traffic delta and R7 PRB normalization rules
+│   ├── storage.py            # MongoDB index setup, bulk upserts, and summary storage
 │   ├── worker.py             # Multiprocessing worker process loop
-│   └── pipeline.py           # Coordinator orchestrating reader, queues, and workers
+│   ├── pipeline.py           # Coordinator orchestrating reader, queues, and workers
+│   └── stage2_processor.py   # Streaming MongoDB cursor -> bulk Stage 2 updater
 └── tests/
     ├── __init__.py
-    └── test_stage1.py        # Stage 1 unit and integration tests
+    ├── test_stage1.py        # Stage 1 unit and integration tests
+    └── test_stage2.py        # Stage 2 unit and integration tests
 ```
 
 ## 7. Installation Instructions
@@ -134,6 +138,14 @@ To verify idempotent rerun behavior without dropping existing documents:
 python scripts/run_pipeline.py --workers 4
 ```
 
+Run Stage 2 (traffic calculation and PRB normalization on MongoDB `readings`):
+
+```bash
+python scripts/run_stage2.py
+```
+
+Stage 2 is idempotent and can be rerun safely (replaces `traffic_bytes`, `normalized_prb`, and the `analytics_summary` document without double-counting).
+
 ## 11. How to Configure Workers
 
 Set `WORKERS` in `.env` or pass `--workers N` on the CLI:
@@ -155,11 +167,19 @@ python -m pytest -v
 
 ## 13. Database Schema
 
-### `readings` collection (Stage 1)
+### `readings` collection (Stage 1 + Stage 2)
 
 - **Unique compound index:** `{ cell_id: 1, ts: 1 }` (`uniq_cell_ts`)
 - **Secondary index:** `{ site_id: 1, ts: 1 }` (`idx_site_ts`)
-- **Document fields (Stage 1):** `cell_id`, `site_id`, `cluster`, `vendor`, `band_mhz`, `ts` (UTC BSON Date), `ingest_seq`, `dl_bytes_total`, `prb_util_raw`, `rrc_conn`, `drop_calls`, `call_attempts`, `avail_sec`.
+- **Stage 1 fields:** `cell_id`, `site_id`, `cluster`, `vendor`, `band_mhz`, `ts` (UTC BSON Date), `ingest_seq`, `dl_bytes_total`, `prb_util_raw`, `rrc_conn`, `drop_calls`, `call_attempts`, `avail_sec`.
+- **Stage 2 fields added:**
+  - `traffic_bytes` (`int`): download bytes carried during the 5-minute slot (`0` on first reading, `current - previous` normally, `current` on counter restart).
+  - `normalized_prb` (`float | null`): vendor-normalized PRB utilization (`0–100`), or `null` when `prb_util_raw` is missing.
+
+### `analytics_summary` collection (Stage 2)
+
+- **Document `_id`:** `"kpi_summary"` (idempotently replaced via `replace_one(..., upsert=True)`)
+- **Fields:** `total_traffic_bytes`, `total_traffic_gb`, `mean_prb`, `readings_processed`, `prb_readings_included`, `counter_restarts`, `updated_at`.
 
 ### `incidents` & `sleeping_cells` collections
 
@@ -175,17 +195,20 @@ Pending Stage 5 (HTML/CSS/JS monitoring console).
 
 ## 16. Data Dictionary Correction
 
-- The original data dictionary incorrectly implied uniform PRB scaling across vendors.
-- Inspection of `kpi_5min.csv` paired with `cells.csv` confirms:
-  - `ALPHA` and `BRAVO` report `prb_util` on a `0–100` percentage scale.
-  - `CHARLIE` reports `prb_util` as a `0–1` ratio and will be multiplied by `100` in Stage 2 based on the cell's `vendor` field.
+- The original data dictionary incorrectly implied uniform `0–100` PRB scaling across all vendors.
+- Inspection of `kpi_5min.csv` paired with `cells.csv` (and verified on the 272,150 non-empty clean readings in MongoDB) confirms why it was wrong:
+  - `ALPHA` (114,305 readings): `0.0` to `99.5` -> already `0–100` percentage.
+  - `BRAVO` (91,808 readings): `0.0` to `99.5` -> already `0–100` percentage.
+  - `CHARLIE` (66,037 readings): `0.0` to `0.995` -> stored as a `0–1` ratio, so `CHARLIE` values are multiplied by `100` using the cell's `vendor` field (never guessed from the magnitude of individual readings).
 
 ## 17. Assumptions and Edge Cases
 
 - **Watermark rule (R2):** A slot is finalized only when `(newest_observed_ts - slot_ts).total_seconds() > 7200` (strictly greater than 2 hours), ensuring late arrivals up to `1h55m` (and exact `2h00m` boundaries) stay buffered until deduplicated.
 - **Per-worker watermark:** Each worker tracks `newest_observed_ts` across the sites assigned to it (`worker_newest_ts <= global_newest_ts`), guaranteeing a worker never finalizes a slot earlier than the global stream watermark, and `EOF` flushes all remaining buffered slots in chronological order.
 - **Site-based routing:** `zlib.crc32(site_id.encode("utf-8")) % workers` is used instead of Python's `hash()` so routing is deterministic across runs regardless of `PYTHONHASHSEED`.
-- **Empty PRB values:** Parsed as `None` in Stage 1 (`prb_util_raw: null` in MongoDB) rather than `0.0`.
+- **Empty PRB values:** Parsed as `None` in Stage 1 (`prb_util_raw: null`), preserved as `normalized_prb: null` in Stage 2, and excluded from the mean PRB denominator (1,413 clean readings excluded out of 273,563).
+- **Counter restarts (R3):** Because `dl_bytes_total` is a cumulative per-cell counter, whenever `current_counter < previous_counter` in chronological `ts` order, the counter is assumed to have reset to `0` before counting up to `current_counter`, so that slot's traffic equals `current_counter` (88 restarts observed across the dataset).
+- **Decommissioned cells in Stage 2:** Readings for decommissioned cells are retained for traffic and PRB calculations per Stage 2 rules.
 - **Incident intervals (Stage 3 note):** Will be modeled as half-open `[start, end)` intervals; overlapping intervals merge while touching intervals remain separate.
 
 ## 18. Features Implemented
@@ -199,9 +222,14 @@ Pending Stage 5 (HTML/CSS/JS monitoring console).
   - Per-worker `MongoClient` and idempotent bulk upserts (`src/storage.py`).
   - Stage 1 unit & integration tests (`tests/test_stage1.py`).
 
+- **Stage 2:**
+  - Pure business-rule functions (`src/metrics.py`): `calculate_traffic_delta` (R3, including first reading `0` and counter restarts) and `normalize_prb` (R7, vendor-based `CHARLIE × 100` with validation).
+  - Streaming MongoDB cursor sorted by `(cell_id, ts)` using the existing `uniq_cell_ts` index and bulk `_id` updates (`src/stage2_processor.py`).
+  - Idempotent `analytics_summary` persistence (`src/storage.py`) and CLI runner (`scripts/run_stage2.py`).
+  - Stage 2 unit & integration tests (`tests/test_stage2.py`; 14/14 total tests passing across Stage 1 & Stage 2).
+
 ## 19. Features Not Implemented / Cut
 
-- Stage 2: Traffic counter deltas, counter-restart handling, vendor PRB normalization, mean PRB & total traffic outputs.
 - Stage 3: Down-slot & consecutive incident detection, site-level interval merging, IST-to-UTC maintenance classification, decommissioning rules.
 - Stage 4: Sleeping cell detection & evidence generation.
 - Stage 5: FastAPI REST endpoints and dark-mode HTML/CSS/JS dashboard with 480 × 576 heatmap.
@@ -216,5 +244,13 @@ Actual measured **Stage 1** runs on `kpi_5min.csv` (279,007 raw rows -> 273,563 
 | 1 worker (clean drop) | 44.94s | 6,208.7 rows/s | 273,563 |
 | 4 workers (clean drop) | 14.11s | 19,777.3 rows/s | 273,563 |
 | 4 workers (idempotent rerun) | 12.13s | 22,992.3 rows/s | 273,563 |
+
+Actual measured **Stage 2** run on `digiplus_kpi.readings` (273,563 clean readings, `batch_size=2000`):
+
+- **Readings processed:** `273,563` (run 1: `18.55s`; idempotent rerun: `12.63s`)
+- **Valid PRB readings included:** `272,150` (`1,413` empty PRB values excluded)
+- **Counter restarts detected:** `88`
+- **A2 — Total traffic:** `69,178.45 GB` (`69,178,451,261,132 bytes`)
+- **A4 — Mean PRB:** `42.08%`
 
 *(Final full-pipeline benchmarks across all stages will be updated in Stage 6.)*
