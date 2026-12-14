@@ -1,0 +1,148 @@
+"""Stage 1 pipeline orchestrator: streaming CSV reader -> site router -> bounded worker queues."""
+
+from dataclasses import dataclass
+import logging
+import multiprocessing as mp
+import time
+
+from src.config import Settings
+from src.metadata import load_cell_metadata
+from src.models import CleanReading
+from src.reader import stream_kpi_readings
+from src.router import route_site_to_worker
+from src.storage import ensure_stage1_indexes, get_mongo_client
+from src.worker import worker_process
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PipelineResult:
+    """Execution summary returned after a Stage 1 pipeline run."""
+
+    workers: int
+    raw_rows_read: int
+    duplicates_resolved: int
+    clean_rows_written: int
+    db_clean_count: int
+    late_after_finalize: int
+    elapsed_seconds: float
+    rows_per_second: float
+
+
+def run_stage1_pipeline(
+    settings: Settings,
+    drop_readings: bool = False,
+) -> PipelineResult:
+    """Stream kpi_5min.csv, route by site_id, deduplicate slots, and persist clean readings."""
+    start_time = time.perf_counter()
+
+    cell_lookup = load_cell_metadata(settings.cells_csv_path)
+    logger.info("Loaded metadata for %d cells", len(cell_lookup))
+
+    coord_client = get_mongo_client(settings.mongo_uri)
+    try:
+        db = coord_client[settings.mongo_db_name]
+        if drop_readings:
+            db["readings"].drop()
+            logger.info("Dropped existing 'readings' collection")
+        ensure_stage1_indexes(db)
+    finally:
+        coord_client.close()
+
+    ctx = mp.get_context("spawn")
+    queues = [
+        ctx.Queue(maxsize=settings.queue_maxsize) for _ in range(settings.workers)
+    ]
+    stats_queue = ctx.Queue()
+
+    processes = [
+        ctx.Process(
+            target=worker_process,
+            args=(
+                worker_id,
+                queues[worker_id],
+                stats_queue,
+                settings.mongo_uri,
+                settings.mongo_db_name,
+                settings.watermark_seconds,
+                settings.log_level,
+            ),
+            name=f"kpi-worker-{worker_id}",
+        )
+        for worker_id in range(settings.workers)
+    ]
+
+    for proc in processes:
+        proc.start()
+
+    worker_batches: list[list[CleanReading]] = [[] for _ in range(settings.workers)]
+    raw_rows_read = 0
+
+    try:
+        for reading in stream_kpi_readings(settings.kpi_csv_path, cell_lookup):
+            raw_rows_read += 1
+            worker_id = route_site_to_worker(reading.site_id, settings.workers)
+            batch = worker_batches[worker_id]
+            batch.append(reading)
+            if len(batch) >= settings.batch_size:
+                queues[worker_id].put(batch)
+                worker_batches[worker_id] = []
+
+        # Flush remaining partial batches and signal EOF to each worker.
+        for worker_id, batch in enumerate(worker_batches):
+            if batch:
+                queues[worker_id].put(batch)
+            queues[worker_id].put(None)
+    except Exception:
+        for proc in processes:
+            if proc.is_alive():
+                proc.terminate()
+        raise
+
+    worker_stats = [stats_queue.get() for _ in range(settings.workers)]
+
+    for proc in processes:
+        proc.join()
+        if proc.exitcode != 0:
+            raise RuntimeError(
+                f"Worker {proc.name} exited with non-zero code {proc.exitcode}"
+            )
+
+    duplicates_resolved = sum(s["duplicates_resolved"] for s in worker_stats)
+    clean_rows_written = sum(s["finalized_written"] for s in worker_stats)
+    late_after_finalize = sum(s["late_after_finalize"] for s in worker_stats)
+
+    verify_client = get_mongo_client(settings.mongo_uri)
+    try:
+        db_clean_count = verify_client[settings.mongo_db_name][
+            "readings"
+        ].count_documents({})
+    finally:
+        verify_client.close()
+
+    elapsed = time.perf_counter() - start_time
+    rps = raw_rows_read / elapsed if elapsed > 0 else 0.0
+
+    logger.info(
+        "Stage 1 finished: workers=%d raw_rows=%d duplicates_resolved=%d "
+        "clean_written=%d db_count=%d elapsed=%.2fs throughput=%.1f rows/s",
+        settings.workers,
+        raw_rows_read,
+        duplicates_resolved,
+        clean_rows_written,
+        db_clean_count,
+        elapsed,
+        rps,
+    )
+
+    return PipelineResult(
+        workers=settings.workers,
+        raw_rows_read=raw_rows_read,
+        duplicates_resolved=duplicates_resolved,
+        clean_rows_written=clean_rows_written,
+        db_clean_count=db_clean_count,
+        late_after_finalize=late_after_finalize,
+        elapsed_seconds=elapsed,
+        rows_per_second=rps,
+    )
