@@ -79,7 +79,11 @@ def run_stage3_incidents(
             .batch_size(cursor_batch_size)
         )
 
-        cell_incidents = detect_cell_down_runs(cursor, decommissioned_at_by_cell)
+        cell_incidents = detect_cell_down_runs(
+            cursor,
+            decommissioned_at_by_cell,
+            min_consecutive_slots=settings.incident_min_consecutive_slots,
+        )
         merged_site_incidents = merge_site_incidents(cell_incidents)
 
         incident_docs: list[dict] = []

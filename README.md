@@ -1,4 +1,4 @@
-RECEIPT: <GENERATE_AFTER_COMPLETION>
+RECEIPT: A1=273629 | A2=69186.05 | A3=17 | A4=42.08 | A5=MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1 | A6=273629 | A7=17 | SHA256=bcebd5575e5ef9b0
 
 # Mobile Network KPI Analytics & Incident Detection Pipeline
 
@@ -60,7 +60,7 @@ Input CSVs live in the project root (excluded from Git via `.gitignore`):
 - **R2 — Late arrivals:** Rows can arrive up to 2 hours after their slot timestamp; finalize a slot only when `(newest_observed_ts - slot_ts) > 7200s`, and flush all remaining buffered slots at EOF in chronological order. *(Implemented in Stage 1)*
 - **R3 — Traffic calculation:** Running `dl_bytes_total` counter delta per cell processed chronologically (`ts`), with `0` on the cell's first reading, `current - previous` on normal increments, and `current` on counter restarts (`current < previous`). Converted at aggregation using `1 GB = 1,000,000,000 bytes`. *(Implemented in Stage 2)*
 - **R4 — Availability:** Cell is down only when `avail_sec == 0`; missing slots or `avail_sec > 0` are not downtime and break any consecutive down run. *(Implemented in Stage 3)*
-- **R5 — Incidents:** At least 2 consecutive 5-minute down slots (`[ts, ts + 5 min)`) for the same cell form a cell incident; overlapping same-site intervals `[start, end)` merge (`start_a < end_b and start_b < end_a`), while touching intervals remain separate. *(Implemented in Stage 3)*
+- **R5 — Incidents:** Originally `>= 2` consecutive 5-minute down slots; **updated by Change Request A7 to `>= 3` consecutive 5-minute down slots** (`[ts, ts + 5 min)`) for the same cell. Overlapping same-site intervals `[start, end)` merge (`start_a < end_b and start_b < end_a`), while touching intervals remain separate. *(Implemented in Stage 3, updated in A7)*
 - **R6 — Maintenance:** Site-level merged incidents completely inside a matching `site_id` maintenance window (`incident_start >= maint_start` and `incident_end <= maint_end`, after converting IST to UTC via `- 5h30m`) are `planned`; all others are `unplanned`. *(Implemented in Stage 3)*
 - **R7 — PRB utilization:** Vendor-based conversion (`CHARLIE` multiplied by 100; `ALPHA` and `BRAVO` kept as `0–100`), preserving empty `prb_util` as `None` and excluding missing values from the mean PRB denominator. *(Implemented in Stage 2)*
 
@@ -90,6 +90,8 @@ DigiPlus/
 │   ├── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
 │   ├── run_stage3.py         # CLI entrypoint for Stage 3 incident detection
 │   ├── run_stage4.py         # CLI entrypoint for Stage 4 sleeping-cell detection
+│   ├── recover_late.py       # CLI entrypoint for A6/A7 late-row recovery & 3-slot incidents
+│   ├── generate_receipt.py   # Generates RECEIPT.txt and README line 1 receipt
 │   └── verify_stage6.py      # Stage 6 1-vs-4 worker parity, idempotency, & benchmark suite
 ├── src/
 │   ├── __init__.py
@@ -101,6 +103,7 @@ DigiPlus/
 │   ├── deduplicator.py       # SlotBuffer, R1 duplicate resolution, R2 2-hour watermark
 │   ├── metrics.py            # Pure R3 traffic delta and R7 PRB normalization rules
 │   ├── incidents.py          # Pure R4/R5/R6 down-slot, merging, and maintenance rules
+│   ├── late_recovery.py      # Authorised A6 late-row recovery & targeted recomputation
 │   ├── sleeping_cells.py     # Pure Stage 4 sleeping-cell & near-miss detection rules
 │   ├── storage.py            # MongoDB index setup, bulk upserts, incidents/sleeping sync
 │   ├── worker.py             # Multiprocessing worker process loop
@@ -116,7 +119,8 @@ DigiPlus/
     ├── test_stage4.py        # Stage 4 unit and integration tests
     ├── test_stage5_api.py    # Stage 5 FastAPI endpoint & edge-case tests
     ├── test_stage5_frontend.py # Stage 5 static asset & JS DOM behavior tests
-    └── test_stage6.py        # Stage 6 worker-crash recovery, abort, & canonical parity tests
+    ├── test_stage6.py        # Stage 6 worker-crash recovery, abort, & canonical parity tests
+    └── test_change_request_a6_a7.py # A6 late-row recovery & A7 3-slot incident tests
 ```
 
 ## 7. Installation Instructions
@@ -200,6 +204,13 @@ Start the Stage 5 FastAPI backend and NOC Engineer Console:
 
 ```bash
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+Apply Change Request A6/A7 incremental late-row recovery (`kpi_late.csv`, without re-reading `kpi_5min.csv`):
+
+```bash
+python scripts/recover_late.py
+python scripts/generate_receipt.py
 ```
 
 Open the console at `http://127.0.0.1:8000/` (interactive API docs at `http://127.0.0.1:8000/docs`).
@@ -368,7 +379,7 @@ Database connectivity errors return HTTP `503 Service Unavailable`.
 
 - **Docker CLI unavailable on test host:** `docker-compose.yml` is provided and verified structurally, while all live execution/benchmarks ran against the local MongoDB `8.2.1` Windows service on `localhost:27017`.
 - **Automated live Chrome screenshots:** Chrome DevTools remote debugging was not active on the host during verification, so frontend rendering/interaction was verified via `FastAPI TestClient`, live HTTP checks, and a Node.js DOM/Canvas execution harness rather than headless Chrome screenshots.
-- **Change-request outputs (A6/A7):** No post-baseline change request was issued in this project sequence; all rules remain modular in `src/metrics.py`, `src/incidents.py`, and `src/sleeping_cells.py` so rule updates require no pipeline rewrite.
+- **Change-request outputs (A6/A7):** Implemented and verified via `scripts/recover_late.py` and `tests/test_change_request_a6_a7.py` (see Change Request section below).
 
 ## 20. Performance Benchmark, Parity & Traceability
 
@@ -437,6 +448,8 @@ Canonical SHA-256 verification (`scripts/verify_stage6.py`): `readings_hash` (`a
 | `QUEUE_MAXSIZE` | `16` | Max queued batches per worker |
 | `WATERMARK_SECONDS` | `7200` | 2-hour slot finalization watermark |
 | `KPI_CSV_PATH` / `CELLS_CSV_PATH` / `MAINTENANCE_CSV_PATH` | `*.csv` | Input dataset paths |
+| `LATE_KPI_CSV_PATH` | `kpi_late.csv` | Authorised incremental late-row CSV path (A6) |
+| `INCIDENT_MIN_CONSECUTIVE_SLOTS` | `3` | Minimum consecutive down slots per cell incident (A7) |
 | `SLEEPING_SLOT_MINUTES` | `5` | Slot width in minutes |
 | `SLEEPING_TRAFFIC_RATIO_THRESHOLD` | `0.05` | Max Day 2 / Day 1 ratio (`< 5%`) |
 | `SLEEPING_MIN_DAY1_BUSY_TRAFFIC_BYTES` | `50000000` | Min Day 1 valid 5-min traffic (50 MB) |
@@ -455,9 +468,29 @@ Canonical SHA-256 verification (`scripts/verify_stage6.py`): `readings_hash` (`a
 | Ingestion | Deterministic site routing, bounded queues, ~1,000 batches, EOF flush | PASS | `src/router.py`, `src/pipeline.py`, `tests/test_stage1.py`, `tests/test_stage6.py` |
 | Traffic | R3: First reading `0`, normal delta, counter restart = current, decimal GB (`1e9`) | PASS | `src/metrics.py`, `tests/test_stage2.py`, `scripts/verify_stage6.py` (`69,178.45 GB`, `88` restarts) |
 | Incidents | R4: Down only when `avail_sec == 0`; missing is not down | PASS | `src/incidents.py::is_down_slot`, `tests/test_stage3.py` |
-| Incidents | R5: `>= 2` consecutive slots; missing breaks run; overlapping site merge; touching kept separate | PASS | `src/incidents.py`, `tests/test_stage3.py` (`54` cell -> `26` merged site incidents) |
-| Incidents | R6: IST (`-5h30m`) to UTC; planned iff fully inside maintenance window | PASS | `src/incidents.py`, `tests/test_stage3.py` (`7` planned, `19` unplanned) |
-| PRB | R7: Vendor-based (`CHARLIE * 100`, `ALPHA`/`BRAVO` unchanged), 0–100 bounds, empty excluded | PASS | `src/metrics.py::normalize_prb`, `tests/test_stage2.py` (`272,150` valid, `42.08%`) |
-| Decommissioning | Readings kept in traffic/counts; incidents & sleeping detections excluded at/after `decommissioned_at` | PASS | `src/incidents.py`, `src/sleeping_cells.py`, `tests/test_stage2.py`, `tests/test_stage3.py`, `tests/test_stage4.py` |
+| Incidents | R5: `>= 3` consecutive slots (updated from 2 by A7); missing breaks run; overlapping site merge; touching kept separate | PASS | `src/incidents.py`, `tests/test_stage3.py`, `tests/test_change_request_a6_a7.py` (`54` cell -> `24` merged site incidents) |
+| Incidents | R6: IST (`-5h30m`) to UTC; planned iff fully inside maintenance window | PASS | `src/incidents.py`, `tests/test_stage3.py` (`7` planned, `17` unplanned after A6/A7) |
+| PRB | R7: Vendor-based (`CHARLIE * 100`, `ALPHA`/`BRAVO` unchanged), 0–100 bounds, empty excluded | PASS | `src/metrics.py::normalize_prb`, `tests/test_stage2.py` (`272,216` valid after A6, `42.08%`) |
+| Decommissioning | Readings kept in traffic/counts; incidents & sleeping detections excluded at/after `decommissioned_at` | PASS | `src/incidents.py`, `src/sleeping_cells.py`, `tests/test_stage2.py`, `tests/test_stage3.py`, `tests/test_stage4.py`, `tests/test_change_request_a6_a7.py` |
 | Sleeping Cells | Strict 5-min delta (no gap interpolation), Day 1 vs Day 2, `< 5%`, Day 1 busy, `>= 6` slots, active peers, quiet cells excluded, RRC & call-attempts evidence | PASS | `src/sleeping_cells.py`, `tests/test_stage4.py` (`6` confirmed cells, `8` windows, `3` near misses) |
 | API & Console | Read-only 5 endpoints, 480 × 576 heatmap, 5 distinct color+pattern states, missing != down, site-wide data gaps excluded from outages, IST display, merged sleeping windows | PASS | `api/services.py`, `static/app.js`, `tests/test_stage5_api.py`, `tests/test_stage5_frontend.py`, `scripts/verify_stage6.py` |
+| Change Request A6/A7 | Authorised late-row recovery (`kpi_late.csv`, R1 vs DB, bypassing R2 watermark without altering ordinary R2) + targeted traffic/PRB/sleeping recomputation + 3-slot incident recomputation | PASS | `src/late_recovery.py`, `scripts/recover_late.py`, `tests/test_change_request_a6_a7.py` (`A6=273629`, `A7=17`, `0` data gaps) |
+
+### Change Request A6 & A7 Summary (`kpi_late.csv` + 3-Slot Incident Rule)
+
+- **A6 Late-Row Recovery Method (`src/late_recovery.py`):** Validates `kpi_late.csv` (`81` rows) against the `kpi_5min.csv` header without re-reading the full original CSV, explicitly bypasses the 2-hour R2 watermark for this authorised recovery file (leaving ordinary `SlotBuffer` R2 enforcement intact), applies R1 `(cell_id, ts)` highest-`ingest_seq` deduplication against existing MongoDB `readings` (`66` inserted, `15` replaced, `0` ignored on Run 1; `0` inserted, `0` replaced, `81` ignored on Run 2), recomputes `traffic_bytes` and `normalized_prb` chronologically for the `21` affected cells and refreshes `analytics_summary`, recomputes sleeping cells for the `8` affected sites, and recomputes all incidents from updated MongoDB readings.
+- **A7 Incident Rule (`MIN_CONSECUTIVE_DOWN_SLOTS = 3`):** Updated `src/incidents.py` and `Settings.incident_min_consecutive_slots` to require at least **3 consecutive 5-minute down slots** (`15` minutes) per cell while keeping all other incident, site-merge, maintenance, and decommissioning rules unchanged.
+
+| Metric | Baseline (Stages 1–6) | After A6 & A7 |
+| --- | ---: | ---: |
+| Clean readings (A1 / A6) | 273,563 | **273,629** |
+| Total traffic GB (A2) | 69,178.45 GB | **69,186.05 GB** |
+| Mean PRB % (A4) | 42.08% (272,150 valid) | **42.08%** (272,216 valid) |
+| Counter restarts | 88 | 88 |
+| Unplanned incidents (A3 / A7) | 19 | **17** |
+| Planned incidents | 7 | 7 |
+| Merged site incidents | 26 | 24 |
+| Sleeping cells (A5) | 6 (`MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1`) | 6 (`MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1`) |
+| Site-wide data gaps | 2 (`22` slots) | **0** (`0` slots) |
+
+- **Receipt:** Saved to `RECEIPT.txt` and line 1 of `README.md` (`RECEIPT: A1=273629 | A2=69186.05 | A3=17 | A4=42.08 | A5=MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1 | A6=273629 | A7=17 | SHA256=bcebd5575e5ef9b0`).

@@ -44,7 +44,7 @@ def test_01_two_consecutive_down_slots():
         _reading("MH0001-1", "MH0001", 10, 5, 0),
         _reading("MH0001-1", "MH0001", 10, 10, 300),
     ]
-    incs = detect_cell_down_runs(readings)
+    incs = detect_cell_down_runs(readings, min_consecutive_slots=2)
     assert len(incs) == 1
     assert incs[0].start_ts == _ts(10, 0)
     assert incs[0].end_ts == _ts(10, 10)
@@ -59,7 +59,7 @@ def test_02_three_consecutive_down_slots():
         _reading("MH0001-1", "MH0001", 10, 10, 0),
         _reading("MH0001-1", "MH0001", 10, 15, 100),
     ]
-    incs = detect_cell_down_runs(readings)
+    incs = detect_cell_down_runs(readings, min_consecutive_slots=2)
     assert len(incs) == 1
     assert incs[0].start_ts == _ts(10, 0)
     assert incs[0].end_ts == _ts(10, 15)
@@ -103,7 +103,7 @@ def test_06_timestamp_gap_breaks_down_run_into_separate_runs():
         _reading("MH0001-1", "MH0001", 10, 15, 0),
         _reading("MH0001-1", "MH0001", 10, 20, 0),
     ]
-    incs = detect_cell_down_runs(readings)
+    incs = detect_cell_down_runs(readings, min_consecutive_slots=2)
     assert len(incs) == 2
     assert (incs[0].start_ts, incs[0].end_ts) == (_ts(10, 0), _ts(10, 10))
     assert (incs[1].start_ts, incs[1].end_ts) == (_ts(10, 15), _ts(10, 25))
@@ -214,7 +214,7 @@ def test_14_decommissioned_cell_excludes_post_decommission_incidents():
         _reading("MH0001-1", "MH0001", 10, 15, 0),
         _reading("MH0001-1", "MH0001", 10, 20, 0),
     ]
-    incs = detect_cell_down_runs(readings, decommissioned_at_by_cell=decomm_map)
+    incs = detect_cell_down_runs(readings, decommissioned_at_by_cell=decomm_map, min_consecutive_slots=2)
     assert len(incs) == 1
     assert (incs[0].start_ts, incs[0].end_ts) == (_ts(9, 55), _ts(10, 5))
 
@@ -279,6 +279,7 @@ def test_15_and_16_end_to_end_multiple_overlapping_cells_idempotency_and_stale_c
         workers=2,
         batch_size=4,
         queue_maxsize=4,
+        incident_min_consecutive_slots=2,
         kpi_csv_path=str(kpi_csv),
         cells_csv_path=str(cells_csv),
         maintenance_csv_path=str(maint_csv),

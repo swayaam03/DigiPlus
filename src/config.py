@@ -20,9 +20,13 @@ class Settings(BaseSettings):
     queue_maxsize: int = Field(default=16, ge=1)
     watermark_seconds: int = Field(default=7200, ge=0)
     kpi_csv_path: str = Field(default="kpi_5min.csv")
+    late_kpi_csv_path: str = Field(default="kpi_late.csv")
     cells_csv_path: str = Field(default="cells.csv")
     maintenance_csv_path: str = Field(default="maintenance.csv")
     log_level: str = Field(default="INFO")
+
+    # Stage 3 / Change Request A7: Incident minimum consecutive down slots
+    incident_min_consecutive_slots: int = Field(default=3, ge=1)
 
     # Stage 4: Sleeping-cell detection thresholds and rules
     # Duration of one KPI slot in minutes (shared 5-minute slot width).

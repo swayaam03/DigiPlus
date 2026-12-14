@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SLOT_DURATION = timedelta(minutes=5)
-MIN_CONSECUTIVE_DOWN_SLOTS = 2
+MIN_CONSECUTIVE_DOWN_SLOTS = 3
 IST_OFFSET = timedelta(hours=5, minutes=30)
 
 
@@ -69,9 +69,10 @@ def finalize_down_run(
     cell_id: str,
     site_id: str,
     run_slots: list[datetime],
+    min_slots: int = MIN_CONSECUTIVE_DOWN_SLOTS,
 ) -> CellIncident | None:
     """Convert a contiguous list of down-slot timestamps into a CellIncident if valid."""
-    if not is_valid_incident(len(run_slots)):
+    if not is_valid_incident(len(run_slots), min_slots=min_slots):
         return None
 
     start_ts = ensure_utc(run_slots[0])
@@ -91,6 +92,7 @@ def finalize_down_run(
 def detect_cell_down_runs(
     readings: Iterable[dict],
     decommissioned_at_by_cell: dict[str, datetime | None] | None = None,
+    min_consecutive_slots: int = MIN_CONSECUTIVE_DOWN_SLOTS,
 ) -> list[CellIncident]:
     """Detect all cell-level incidents from a stream of readings sorted by (cell_id, ts).
 
@@ -106,7 +108,12 @@ def detect_cell_down_runs(
 
     def _flush_run() -> None:
         if current_cell_id is not None and current_site_id is not None and run_slots:
-            inc = finalize_down_run(current_cell_id, current_site_id, run_slots)
+            inc = finalize_down_run(
+                current_cell_id,
+                current_site_id,
+                run_slots,
+                min_slots=min_consecutive_slots,
+            )
             if inc is not None:
                 incidents.append(inc)
         run_slots.clear()

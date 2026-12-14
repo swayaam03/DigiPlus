@@ -1,0 +1,31 @@
+{
+  "receipt_line": "RECEIPT: A1=273629 | A2=69186.05 | A3=17 | A4=42.08 | A5=MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1 | A6=273629 | A7=17 | SHA256=bcebd5575e5ef9b0",
+  "generated_at_utc": "2026-12-14T07:41:08Z",
+  "database": "digiplus_kpi",
+  "answers": {
+    "A1_clean_readings": 273629,
+    "A2_total_traffic_gb": 69186.05,
+    "A3_unplanned_incidents_updated": 17,
+    "A4_mean_prb_pct": 42.08,
+    "A5_sleeping_cell_ids": "MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1",
+    "A6_clean_readings_after_late_recovery": 273629,
+    "A7_unplanned_incidents_3slot_rule": 17
+  },
+  "counts": {
+    "planned_incidents": 7,
+    "total_site_incidents": 24,
+    "cell_incidents": 54,
+    "counter_restarts": 88,
+    "sleeping_windows": 8,
+    "data_gaps": 0,
+    "data_gap_missing_slots": 0
+  },
+  "hashes": {
+    "overall_sha256": "bcebd5575e5ef9b01a27bed8582b4c8cf4e270b84fc98f102b73c810dbb50a31",
+    "readings_sha256": "f4a90ac9bf4e78107bfe9d147a256f2e5405e91e3a9f0611d20c82b1921abba5",
+    "heatmap_sha256": "5870b6b4d4437f3a468c1cc51103f3a858039b7753b0dbb460c91e04ac6b7b82",
+    "incidents_sha256": "c5aeef124f9b798098fc81133aa5aade0a8a6e08c85603f11322ceaa39dae273",
+    "sleeping_sha256": "40ffb4b7e1e6b619141fc6e221f5e5f9c0c8b23825c7bdc9db1a6d7633d0549d",
+    "gaps_sha256": "5097949e00d6f3ecf86067c880e7304747a3c075c9849fb92512ac85beb37018"
+  }
+}
