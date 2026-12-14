@@ -47,3 +47,12 @@ def bulk_upsert_readings(
         total_written += len(chunk)
 
     return total_written
+
+
+def save_analytics_summary(db: Database, summary_doc: dict) -> None:
+    """Idempotently store or replace the Stage 2 analytics summary document."""
+    db["analytics_summary"].replace_one(
+        {"_id": "kpi_summary"},
+        summary_doc,
+        upsert=True,
+    )
