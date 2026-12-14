@@ -120,7 +120,7 @@ Layout uses a consistent `4px`-based rhythm:
 5. **Heatmap (`#/heatmap`):**
    - Search/Locate input + Clear Selection button.
    - 5-state accessible legend + selection banner.
-   - 480 × 576 Canvas viewport with sticky `Site / Cell` corner, sticky IST time axis, sticky row labels, offscreen matrix cache (`baseMatrixCanvas`), DPR scaling, and hover tooltip showing live evidence.
+   - 480 × 576 Canvas viewport with sticky `Site / Cell` corner, sticky IST time axis (1-hour minor ticks every `12` slots / `60px` and non-overlapping 3-hour major IST labels every `36` slots / `180px`), sticky row labels, offscreen matrix cache (`baseMatrixCanvas`), DPR scaling, and hover tooltip showing live evidence.
 6. **Data Gaps (`#/data-gaps`):**
    - 3-card summary (`Site-Wide Gaps`, `Total Missing Slots`, `Affected Sites`).
    - Telemetry Quality Policy banner explaining why missing readings are never outages.

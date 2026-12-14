@@ -744,7 +744,7 @@ async function loadSummary() {
     renderSummaryCards(summary);
     return true;
   } catch (err) {
-    renderStateBanner(errSlot, "error", `Failed to load shift summary: ${err.message}`, loadSummary);
+    renderStateBanner(errSlot, "error", `GET /api/summary failed: ${err.message}`, loadSummary);
     return false;
   }
 }
@@ -997,9 +997,9 @@ async function loadAnalytics() {
     renderAnalytics();
     return true;
   } catch (err) {
-    renderStateBanner(anaState, "error", `Failed to load analytics: ${err.message}`, loadAnalytics);
-    renderStateBanner(ovTraffic, "error", `Failed to load traffic chart: ${err.message}`, loadAnalytics);
-    renderStateBanner(ovPrb, "error", `Failed to load PRB chart: ${err.message}`, loadAnalytics);
+    renderStateBanner(anaState, "error", `GET /api/analytics failed: ${err.message}`, loadAnalytics);
+    renderStateBanner(ovTraffic, "error", `GET /api/analytics failed (traffic chart): ${err.message}`, loadAnalytics);
+    renderStateBanner(ovPrb, "error", `GET /api/analytics failed (PRB chart): ${err.message}`, loadAnalytics);
     return false;
   }
 }
@@ -1122,12 +1122,15 @@ async function loadIncidents() {
   try {
     const data = await fetchJson("/api/incidents");
     state.incidents = data.incidents || [];
+    document.getElementById("inc-total-count").textContent = intFormatter.format(data.total_count ?? state.incidents.length);
+    document.getElementById("inc-unplanned-count").textContent = intFormatter.format(data.unplanned_count ?? 0);
+    document.getElementById("inc-planned-count").textContent = intFormatter.format(data.planned_count ?? 0);
     renderIncidentsTable();
     renderOverviewIncidents();
     return true;
   } catch (err) {
-    renderStateBanner(stateEl, "error", `Failed to load incidents: ${err.message}`, loadIncidents);
-    renderStateBanner(ovState, "error", `Failed to load incidents: ${err.message}`, loadIncidents);
+    renderStateBanner(stateEl, "error", `GET /api/incidents failed: ${err.message}`, loadIncidents);
+    renderStateBanner(ovState, "error", `GET /api/incidents failed: ${err.message}`, loadIncidents);
     return false;
   }
 }
@@ -1210,11 +1213,15 @@ function renderSleepingCells() {
 
     const metrics = document.createElement("div");
     metrics.className = "sleeping-metrics";
+    const maxPeerAvg =
+      sc.peers && sc.peers.length > 0
+        ? Math.max(...sc.peers.map((p) => p.avg_traffic_bytes || 0))
+        : 0;
     const pairs = [
       ["RRC (Day 1 → Day 2)", `${intFormatter.format(sc.rrc_conn_day1_total)} → ${intFormatter.format(sc.rrc_conn_day2_total)}`],
       ["Calls (Day 1 → Day 2)", `${intFormatter.format(sc.call_attempts_day1_total)} → ${intFormatter.format(sc.call_attempts_day2_total)}`],
-      ["Active Peers (Max / Total)", `${sc.peer_active_count_max} / ${sc.peer_total_count} peers`],
-      ["Max Peer Avg Traffic", formatMegabytes(sc.peer_avg_traffic_bytes_max)],
+      ["Active Peers", `${intFormatter.format(sc.peer_active_count ?? 0)} / ${intFormatter.format(sc.peer_total_count ?? 0)} peers`],
+      ["Max Peer Avg Traffic", sc.peers && sc.peers.length > 0 ? formatMegabytes(maxPeerAvg) : "—"],
     ];
     for (const [k, v] of pairs) {
       const box = document.createElement("div");
@@ -1261,10 +1268,12 @@ async function loadSleepingCells() {
   try {
     const data = await fetchJson("/api/sleeping-cells");
     state.sleepingCells = data.cells || [];
+    document.getElementById("sc-cell-count").textContent = intFormatter.format(data.cell_count ?? state.sleepingCells.length);
+    document.getElementById("sc-window-count").textContent = intFormatter.format(data.window_count ?? 0);
     renderSleepingCells();
     return true;
   } catch (err) {
-    renderStateBanner(stateEl, "error", `Failed to load sleeping cells: ${err.message}`, loadSleepingCells);
+    renderStateBanner(stateEl, "error", `GET /api/sleeping-cells failed: ${err.message}`, loadSleepingCells);
     return false;
   }
 }
@@ -1368,7 +1377,7 @@ async function loadDataGaps() {
     renderDataGaps();
     return true;
   } catch (err) {
-    renderStateBanner(stateEl, "error", `Failed to load data gaps: ${err.message}`, loadDataGaps);
+    renderStateBanner(stateEl, "error", `GET /api/data-gaps failed: ${err.message}`, loadDataGaps);
     return false;
   }
 }
@@ -1421,18 +1430,28 @@ function drawTimeAxis(heatmap) {
   ctx.font = "11px Inter, system-ui, sans-serif";
   ctx.textBaseline = "middle";
 
+  // Minor ticks every 12 slots (1h); text labels every 36 slots (3h = 180px apart) to prevent overlap
   for (let c = 0; c < heatmap.slot_count; c += 12) {
     const x = c * CELL_W;
-    ctx.strokeStyle = "#CBD5E1";
+    const isMajor = c % 36 === 0;
+    ctx.strokeStyle = isMajor ? "#94A3B8" : "#E2E8F0";
     ctx.beginPath();
-    ctx.moveTo(x + 0.5, AXIS_H - 9);
+    ctx.moveTo(x + 0.5, isMajor ? AXIS_H - 12 : AXIS_H - 6);
     ctx.lineTo(x + 0.5, AXIS_H);
     ctx.stroke();
 
-    ctx.fillStyle = "#475569";
-    const label = formatIst(heatmap.time_axis[c]).replace(" IST", "");
-    ctx.fillText(label, x + 4, 15);
+    if (isMajor && x + 108 <= width) {
+      ctx.fillStyle = "#475569";
+      const label = formatIst(heatmap.time_axis[c]);
+      ctx.fillText(label, x + 5, 14);
+    }
   }
+
+  ctx.strokeStyle = "#D5D0E8";
+  ctx.beginPath();
+  ctx.moveTo(0, AXIS_H - 0.5);
+  ctx.lineTo(width, AXIS_H - 0.5);
+  ctx.stroke();
 }
 
 function drawRowLabels(heatmap) {
@@ -1712,7 +1731,7 @@ async function loadHeatmap() {
     renderHeatmap();
     return true;
   } catch (err) {
-    renderStateBanner(stateEl, "error", `Failed to load heatmap: ${err.message}`, loadHeatmap);
+    renderStateBanner(stateEl, "error", `GET /api/heatmap failed: ${err.message}`, loadHeatmap);
     return false;
   }
 }
@@ -1913,7 +1932,7 @@ async function loadWorkers() {
     renderWorkers();
     return true;
   } catch (err) {
-    renderStateBanner(stateEl, "error", `Failed to load workers: ${err.message}`, loadWorkers);
+    renderStateBanner(stateEl, "error", `GET /api/workers failed: ${err.message}`, loadWorkers);
     return false;
   }
 }

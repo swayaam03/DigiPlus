@@ -1,5 +1,6 @@
 """Frontend verification tests (static assets, security checks, and Node.js 7-page DOM/router tests)."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -9,7 +10,8 @@ from api.main import create_app
 
 
 def test_console_html_and_static_assets_served():
-    client = TestClient(create_app())
+    app = create_app()
+    client = TestClient(app)
     r_index = client.get("/")
     assert r_index.status_code == 200
     assert "DigiPlus" in r_index.text
@@ -51,6 +53,14 @@ def test_console_html_and_static_assets_served():
     assert r_js.status_code == 200
     # Security check: never inject API strings via innerHTML
     assert "innerHTML" not in r_js.text
+
+    # Every frontend fetchJson("/api/...") URL must match a registered FastAPI route
+    registered_paths = {getattr(route, "path", None) for route in app.routes}
+    frontend_urls = set(re.findall(r'fetchJson\("(/api/[^"]+)"\)', r_js.text))
+    assert frontend_urls, "Expected frontend API calls in static/app.js"
+    assert frontend_urls.issubset(registered_paths), (
+        f"Unregistered frontend API paths: {sorted(frontend_urls - registered_paths)}"
+    )
 
 
 def test_frontend_js_behavior_in_node():
@@ -327,9 +337,8 @@ const samplePayloads = {
         rrc_conn_day2_total: 0,
         call_attempts_day1_total: 3540,
         call_attempts_day2_total: 0,
-        peer_active_count_max: 2,
+        peer_active_count: 2,
         peer_total_count: 2,
-        peer_avg_traffic_bytes_max: 236649090,
         peers: [{ cell_id: "MH2400-2", avg_traffic_bytes: 236649090, is_active: true, valid_slots: 50 }],
         reason: "Confirmed sleeping cell",
       },
@@ -490,9 +499,12 @@ vm.runInNewContext(code, context);
   assert(byId.get("heatmap-selection-banner").textContent.includes("MH7628"));
   assert(byId.get("heatmap-viewport").scrolledTo !== null);
 
-  // 4. Sleeping-cell chip navigation
+  // 4. Sleeping-cell card renders valid peer metrics (never NaN/undefined) + chip navigation
   const scCards = byId.get("sleeping-grid").children;
   assert.strictEqual(scCards.length, 1);
+  assert(!scCards[0].textContent.includes("NaN") && !scCards[0].textContent.includes("undefined"), "Unexpected NaN/undefined in sleeping card");
+  assert(scCards[0].textContent.includes("2 / 2 peers"));
+  assert(scCards[0].textContent.includes("236.65"));
   const winChip = scCards[0].children[3].children[0];
   winChip.dispatchEvent({ type: "click" });
   assert(byId.get("heatmap-selection-banner").textContent.includes("MH2400-1"));
@@ -527,6 +539,7 @@ vm.runInNewContext(code, context);
   await context.loadAllData();
   assert.strictEqual(byId.get("global-status").textContent, "1 section(s) failed");
   assert.strictEqual(byId.get("kpi-total-traffic").textContent, "69,186.05\u00A0GB");
+  assert(byId.get("gaps-state").textContent.includes("GET /api/data-gaps failed"));
   assert(byId.get("gaps-state").textContent.includes("Simulated failure"));
 
   window.location.hash = "#/workers/2";
