@@ -2,6 +2,7 @@
 
 import logging
 from multiprocessing import Queue
+import time
 
 from src.deduplicator import SlotBuffer
 from src.models import CleanReading
@@ -29,7 +30,9 @@ def worker_process(
     readings_col = client[mongo_db_name]["readings"]
     slot_buffer = SlotBuffer(watermark_seconds=watermark_seconds)
 
+    worker_start = time.perf_counter()
     raw_received = 0
+    batches_processed = 0
     finalized_written = 0
 
     try:
@@ -46,6 +49,7 @@ def worker_process(
                 )
                 break
 
+            batches_processed += 1
             raw_received += len(batch)
             for reading in batch:
                 slot_buffer.add(reading)
@@ -56,12 +60,20 @@ def worker_process(
     finally:
         client.close()
 
+    duration_seconds = round(time.perf_counter() - worker_start, 4)
+    throughput = round(raw_received / duration_seconds, 1) if duration_seconds > 0 else 0.0
+
     stats_queue.put(
         {
             "worker_id": worker_id,
             "raw_received": raw_received,
+            "batches_processed": batches_processed,
             "duplicates_resolved": slot_buffer.duplicates_resolved,
             "finalized_written": finalized_written,
             "late_after_finalize": slot_buffer.late_after_finalize,
+            "duration_seconds": duration_seconds,
+            "throughput_rows_per_sec": throughput,
+            "status": "Completed",
+            "errors": None,
         }
     )

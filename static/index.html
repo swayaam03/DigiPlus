@@ -3,52 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0D1117">
-  <title>DigiPlus RAN Network Operations Console</title>
+  <meta name="theme-color" content="#F7F7FB">
+  <title>DigiPlus RAN Analytics Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <header class="shift-header">
-    <div class="header-primary">
-      <div class="brand-block">
-        <h1><span translate="no">DigiPlus</span> Network Operations</h1>
-        <p class="header-subtitle">RAN KPI Shift-Handover Console (IST / Asia/Kolkata)</p>
+  <header class="app-header">
+    <div class="header-shell">
+      <div class="header-top">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">D+</div>
+          <div class="brand-text">
+            <h1 class="brand-title"><span translate="no">DigiPlus</span> RAN Analytics</h1>
+            <p class="brand-subtitle">Mobile Network KPI &amp; Incident Intelligence (<span translate="no">Asia/Kolkata</span>)</p>
+          </div>
+        </div>
+
+        <div class="header-meta">
+          <div class="meta-chip">
+            <span class="meta-label">Dataset Window</span>
+            <span id="dataset-window" class="meta-value tabular">Loading…</span>
+          </div>
+          <div class="meta-chip">
+            <span class="meta-label">Last Processed</span>
+            <span id="last-updated" class="meta-value tabular">Loading…</span>
+          </div>
+          <div class="header-actions">
+            <span id="global-status" class="status-pill status-loading" role="status" aria-live="polite">Loading…</span>
+            <button id="refresh-all-btn" type="button" class="btn-primary">Reload Data</button>
+          </div>
+        </div>
       </div>
-      <div class="header-meta">
-        <div class="meta-item">
-          <span class="meta-label">Dataset Window (IST)</span>
-          <span id="dataset-window" class="meta-value tabular">Loading…</span>
+
+      <nav class="primary-nav" aria-label="Dashboard pages">
+        <div id="nav-track" class="nav-track">
+          <div id="nav-pill-indicator" class="nav-pill-indicator" aria-hidden="true"></div>
+          <a href="#/overview" class="nav-link is-active" data-route="overview" aria-current="page">Overview</a>
+          <a href="#/analytics" class="nav-link" data-route="analytics">Analytics</a>
+          <a href="#/incidents" class="nav-link" data-route="incidents">Incidents</a>
+          <a href="#/sleeping-cells" class="nav-link" data-route="sleeping-cells">Sleeping Cells</a>
+          <a href="#/heatmap" class="nav-link" data-route="heatmap">Heatmap</a>
+          <a href="#/data-gaps" class="nav-link" data-route="data-gaps">Data Gaps</a>
+          <a href="#/workers" class="nav-link" data-route="workers">Workers</a>
         </div>
-        <div class="meta-item">
-          <span class="meta-label">Last Processed (IST)</span>
-          <span id="last-updated" class="meta-value tabular">Loading…</span>
-        </div>
-        <div class="meta-actions">
-          <span id="global-status" class="status-pill status-loading" role="status" aria-live="polite">Loading data…</span>
-          <button id="refresh-all-btn" type="button" class="btn-secondary">Reload Data</button>
-        </div>
-      </div>
+      </nav>
     </div>
   </header>
 
   <main id="main-content" class="console-main">
-    <section aria-labelledby="summary-heading" class="panel summary-panel">
-      <div class="panel-header">
-        <h2 id="summary-heading">Shift Summary</h2>
-        <div id="summary-error-slot" class="inline-error-slot" aria-live="polite"></div>
+    <!-- Page 1: Overview -->
+    <section id="page-overview" class="page-view is-active" data-page="overview" aria-labelledby="overview-heading">
+      <div class="page-header">
+        <div>
+          <h2 id="overview-heading" class="page-title">Network Shift Overview</h2>
+          <p class="page-lead">Executive KPIs, hourly traffic cadence, PRB utilization, and active shift priorities across the processed 48-hour dataset.</p>
+        </div>
       </div>
-      <div id="summary-cards" class="summary-grid">
-        <article class="kpi-card">
+
+      <div id="summary-error-slot" class="section-state" aria-live="polite"></div>
+
+      <div class="kpi-grid" aria-label="Core KPI metrics">
+        <article class="kpi-card kpi-card-lavender">
           <span class="kpi-label">Clean Readings</span>
           <strong id="kpi-clean-readings" class="kpi-value tabular">—</strong>
-          <span id="kpi-clean-sub" class="kpi-sub tabular">Processed slots</span>
+          <span id="kpi-clean-sub" class="kpi-sub tabular">Deduplicated 5-min slots</span>
         </article>
         <article class="kpi-card">
           <span class="kpi-label">Total Traffic</span>
           <strong id="kpi-total-traffic" class="kpi-value tabular">—</strong>
-          <span id="kpi-traffic-sub" class="kpi-sub tabular">48h network total</span>
+          <span id="kpi-traffic-sub" class="kpi-sub tabular">48h network payload</span>
         </article>
         <article class="kpi-card kpi-card-danger">
           <span class="kpi-label">Unplanned Incidents</span>
@@ -63,7 +91,7 @@
         <article class="kpi-card">
           <span class="kpi-label">Mean PRB</span>
           <strong id="kpi-mean-prb" class="kpi-value tabular">—</strong>
-          <span id="kpi-prb-sub" class="kpi-sub tabular">Vendor-normalized</span>
+          <span id="kpi-prb-sub" class="kpi-sub tabular">Vendor-normalized load</span>
         </article>
         <article class="kpi-card kpi-card-sleeping">
           <span class="kpi-label">Sleeping Cells</span>
@@ -71,69 +99,304 @@
           <span id="kpi-sleeping-sub" class="kpi-sub tabular">Confirmed Day 2 suspects</span>
         </article>
       </div>
-    </section>
 
-    <section aria-labelledby="incidents-heading" class="panel incidents-panel">
-      <div class="panel-header">
-        <div>
-          <h2 id="incidents-heading">Incident Queue</h2>
-          <p class="panel-note">Unplanned outages appear first. Select any row or cell chip to inspect it on the network matrix.</p>
-        </div>
-        <div class="filter-bar">
-          <label for="incident-filter-class" class="sr-only">Filter classification</label>
-          <select id="incident-filter-class" name="classification" class="control-select">
-            <option value="all">All Classifications</option>
-            <option value="unplanned">Unplanned Only</option>
-            <option value="planned">Planned Only</option>
-          </select>
+      <div class="overview-charts-grid">
+        <article class="panel chart-panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">Hourly Download Traffic (GB)</h3>
+              <p class="panel-note">Aggregated cleanly from stored MongoDB reading deltas (IST axis)</p>
+            </div>
+            <a href="#/analytics" class="text-link">Detailed Analytics</a>
+          </div>
+          <div id="overview-traffic-state" class="section-state" aria-live="polite"></div>
+          <div id="overview-traffic-chart" class="chart-stage"></div>
+        </article>
 
-          <label for="incident-sort" class="sr-only">Sort incidents</label>
-          <select id="incident-sort" name="sort" class="control-select">
-            <option value="default">Sort: Unplanned First, Start Time</option>
-            <option value="duration_desc">Sort: Longest Duration</option>
-            <option value="start_asc">Sort: Chronological Start</option>
-            <option value="site_asc">Sort: Site ID</option>
-          </select>
-
-          <label for="incident-search" class="sr-only">Search site or cell</label>
-          <input
-            id="incident-search"
-            name="incident-search"
-            type="search"
-            class="control-input"
-            placeholder="Filter site or cell…"
-            autocomplete="off"
-            spellcheck="false"
-          >
-        </div>
+        <article class="panel chart-panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">Hourly Mean PRB Utilization (%)</h3>
+              <p class="panel-note">Normalized across ALPHA, BRAVO, and CHARLIE cells (excluding blanks)</p>
+            </div>
+            <a href="#/analytics" class="text-link">View Distribution</a>
+          </div>
+          <div id="overview-prb-state" class="section-state" aria-live="polite"></div>
+          <div id="overview-prb-chart" class="chart-stage"></div>
+        </article>
       </div>
 
-      <div id="incidents-state" class="section-state" aria-live="polite"></div>
+      <div class="overview-digest-grid">
+        <article class="panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">Priority Incident Activity</h3>
+              <p class="panel-note">Unplanned outages listed ahead of scheduled maintenance</p>
+            </div>
+            <a href="#/incidents" class="text-link">All Incidents</a>
+          </div>
+          <div id="overview-incidents-state" class="section-state" aria-live="polite"></div>
+          <div id="overview-incidents-list" class="digest-list"></div>
+        </article>
 
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Classification</th>
-              <th scope="col">Site</th>
-              <th scope="col">Affected Cells</th>
-              <th scope="col">Start (IST)</th>
-              <th scope="col">End (IST)</th>
-              <th scope="col">Duration</th>
-              <th scope="col">Reason / Ticket</th>
-              <th scope="col">Matrix</th>
-            </tr>
-          </thead>
-          <tbody id="incidents-tbody"></tbody>
-        </table>
+        <article class="panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">Sleeping Cells &amp; Telemetry Gaps</h3>
+              <p class="panel-note">Confirmed Day 2 zero-traffic alerts and site telemetry completeness</p>
+            </div>
+            <a href="#/sleeping-cells" class="text-link">Inspect Suspects</a>
+          </div>
+          <div id="overview-health-state" class="section-state" aria-live="polite"></div>
+          <div id="overview-sleeping-summary" class="digest-list"></div>
+          <div id="overview-gaps-summary" class="overview-gap-callout"></div>
+        </article>
       </div>
     </section>
 
-    <section id="heatmap-section" aria-labelledby="heatmap-heading" class="panel heatmap-panel">
-      <div class="panel-header">
+    <!-- Page 2: Analytics -->
+    <section id="page-analytics" class="page-view" data-page="analytics" aria-labelledby="analytics-heading" hidden>
+      <div class="page-header">
         <div>
-          <h2 id="heatmap-heading">Network Cell Matrix (480 Cells × 576 Slots)</h2>
-          <p id="heatmap-dimensions" class="panel-note tabular">Loading matrix dimensions…</p>
+          <h2 id="analytics-heading" class="page-title">Traffic &amp; PRB Analytics</h2>
+          <p class="page-lead">Time-series throughput, vendor-level share, PRB bucket distribution, counter restarts, and per-cell drilldown.</p>
+        </div>
+      </div>
+
+      <div id="analytics-state" class="section-state" aria-live="polite"></div>
+
+      <div class="kpi-grid kpi-grid-compact">
+        <article class="kpi-card kpi-card-lavender">
+          <span class="kpi-label">48h Total Traffic</span>
+          <strong id="ana-traffic-gb" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub tabular">1 GB = 10⁹ bytes</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Mean PRB Load</span>
+          <strong id="ana-mean-prb" class="kpi-value tabular">—</strong>
+          <span id="ana-valid-prb-sub" class="kpi-sub tabular">Non-empty PRB readings</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Counter Restarts</span>
+          <strong id="ana-restarts" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub tabular">Detected chronological resets</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Telemetry Completeness</span>
+          <strong id="ana-completeness" class="kpi-value tabular">—</strong>
+          <span id="ana-empty-prb-sub" class="kpi-sub tabular">Clean slots vs capacity</span>
+        </article>
+      </div>
+
+      <article class="panel">
+        <div class="panel-header-compact">
+          <div>
+            <h3 class="panel-title">Total Network Traffic Over Time (48h Hourly Series)</h3>
+            <p class="panel-note">Purple bars represent gigabytes transferred per hour (IST); hover bars for exact reading and down-slot counts</p>
+          </div>
+        </div>
+        <div id="analytics-hourly-chart" class="chart-stage chart-stage-tall"></div>
+      </article>
+
+      <div class="analytics-two-col">
+        <article class="panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">Traffic &amp; Mean PRB by Vendor</h3>
+              <p class="panel-note">CHARLIE PRB normalized ×100; ALPHA and BRAVO unchanged</p>
+            </div>
+          </div>
+          <div id="analytics-vendor-chart" class="chart-stage"></div>
+          <div id="analytics-vendor-cards" class="vendor-strip"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header-compact">
+            <div>
+              <h3 class="panel-title">PRB Utilization Distribution</h3>
+              <p class="panel-note">10% histogram buckets across valid readings (empty PRB excluded)</p>
+            </div>
+          </div>
+          <div id="analytics-prb-hist" class="chart-stage"></div>
+        </article>
+      </div>
+
+      <article class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Cell-Level Traffic &amp; Quality Explorer</h3>
+            <p class="panel-note">Select a cell row to inspect its 576 five-minute slots on the network heatmap.</p>
+          </div>
+          <div class="filter-bar">
+            <label for="analytics-cell-search" class="sr-only">Search cell or site</label>
+            <input
+              id="analytics-cell-search"
+              name="analytics-cell-search"
+              type="search"
+              class="control-input"
+              placeholder="Search cell or site…"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <label for="analytics-vendor-filter" class="sr-only">Filter vendor</label>
+            <select id="analytics-vendor-filter" name="vendor" class="control-select">
+              <option value="all">All Vendors</option>
+              <option value="ALPHA">ALPHA</option>
+              <option value="BRAVO">BRAVO</option>
+              <option value="CHARLIE">CHARLIE</option>
+            </select>
+            <label for="analytics-cell-sort" class="sr-only">Sort cells</label>
+            <select id="analytics-cell-sort" name="sort" class="control-select">
+              <option value="traffic_desc">Sort: Highest Traffic</option>
+              <option value="restarts_desc">Sort: Most Restarts</option>
+              <option value="prb_desc">Sort: Highest Mean PRB</option>
+              <option value="cell_asc">Sort: Cell ID (A–Z)</option>
+            </select>
+          </div>
+        </div>
+        <div id="analytics-restarts-pills" class="restart-pills-row"></div>
+        <div class="table-wrap table-scroll-bounded">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Cell</th>
+                <th scope="col">Site</th>
+                <th scope="col">Vendor</th>
+                <th scope="col">Band</th>
+                <th scope="col">Traffic (GB)</th>
+                <th scope="col">Mean PRB</th>
+                <th scope="col">Clean Slots</th>
+                <th scope="col">Restarts</th>
+                <th scope="col">Down Slots</th>
+                <th scope="col">Matrix</th>
+              </tr>
+            </thead>
+            <tbody id="analytics-cells-tbody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- Page 3: Incidents -->
+    <section id="page-incidents" class="page-view" data-page="incidents" aria-labelledby="incidents-heading" hidden>
+      <div class="page-header">
+        <div>
+          <h2 id="incidents-heading" class="page-title">Incident Management</h2>
+          <p class="page-lead">Merged site-level outages requiring at least 3 consecutive cell down slots (`avail_sec = 0`), classified against IST maintenance windows.</p>
+        </div>
+      </div>
+
+      <div class="kpi-grid kpi-grid-three">
+        <article class="kpi-card kpi-card-lavender">
+          <span class="kpi-label">Total Site Incidents</span>
+          <strong id="inc-total-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Merged overlapping outages</span>
+        </article>
+        <article class="kpi-card kpi-card-danger">
+          <span class="kpi-label">Unplanned Outages</span>
+          <strong id="inc-unplanned-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Displayed first by default</span>
+        </article>
+        <article class="kpi-card kpi-card-planned">
+          <span class="kpi-label">Planned Maintenance</span>
+          <strong id="inc-planned-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Fully inside CHG window</span>
+        </article>
+      </div>
+
+      <article class="panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Incident Queue</h3>
+            <p class="panel-note">Select a row or affected cell chip to jump directly to the corresponding cells on the heatmap.</p>
+          </div>
+          <div class="filter-bar">
+            <label for="incident-filter-class" class="sr-only">Filter classification</label>
+            <select id="incident-filter-class" name="classification" class="control-select">
+              <option value="all">All Classifications</option>
+              <option value="unplanned">Unplanned Only</option>
+              <option value="planned">Planned Only</option>
+            </select>
+
+            <label for="incident-sort" class="sr-only">Sort incidents</label>
+            <select id="incident-sort" name="sort" class="control-select">
+              <option value="default">Sort: Unplanned First, Start Time</option>
+              <option value="duration_desc">Sort: Longest Duration</option>
+              <option value="start_asc">Sort: Chronological Start</option>
+              <option value="site_asc">Sort: Site ID</option>
+            </select>
+
+            <label for="incident-search" class="sr-only">Search site or cell</label>
+            <input
+              id="incident-search"
+              name="incident-search"
+              type="search"
+              class="control-input"
+              placeholder="Filter site or cell…"
+              autocomplete="off"
+              spellcheck="false"
+            >
+          </div>
+        </div>
+
+        <div id="incidents-state" class="section-state" aria-live="polite"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Status</th>
+                <th scope="col">Site</th>
+                <th scope="col">Affected Cells</th>
+                <th scope="col">Start (IST)</th>
+                <th scope="col">End (IST)</th>
+                <th scope="col">Duration</th>
+                <th scope="col">Ticket / Reason</th>
+              </tr>
+            </thead>
+            <tbody id="incidents-tbody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- Page 4: Sleeping Cells -->
+    <section id="page-sleeping-cells" class="page-view" data-page="sleeping-cells" aria-labelledby="sleeping-heading" hidden>
+      <div class="page-header">
+        <div>
+          <h2 id="sleeping-heading" class="page-title">Sleeping Cell Diagnostics</h2>
+          <p class="page-lead">Day 2 near-zero traffic anomalies (&lt;5% vs busy Day 1 slots for at least 30 minutes) with active same-site peers.</p>
+        </div>
+      </div>
+
+      <div class="kpi-grid kpi-grid-three">
+        <article class="kpi-card kpi-card-sleeping">
+          <span class="kpi-label">Confirmed Sleeping Cells</span>
+          <strong id="sc-cell-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Merged cell-level alerts</span>
+        </article>
+        <article class="kpi-card kpi-card-lavender">
+          <span class="kpi-label">Confirmed Windows</span>
+          <strong id="sc-window-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Excluding inter-window gaps</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Near-Miss Windows</span>
+          <strong id="sc-near-miss-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Flagged in Stage 4 summary</span>
+        </article>
+      </div>
+
+      <div id="sleeping-state" class="section-state" aria-live="polite"></div>
+      <div id="sleeping-grid" class="sleeping-grid"></div>
+    </section>
+
+    <!-- Page 5: Heatmap -->
+    <section id="page-heatmap" class="page-view" data-page="heatmap" aria-labelledby="heatmap-heading" hidden>
+      <div class="page-header">
+        <div>
+          <h2 id="heatmap-heading" class="page-title">Network Cell Matrix (480 × 576)</h2>
+          <p id="heatmap-dimensions" class="page-lead tabular">Loading matrix dimensions…</p>
         </div>
         <div class="heatmap-controls">
           <label for="heatmap-search" class="sr-only">Jump to cell or site</label>
@@ -151,77 +414,159 @@
         </div>
       </div>
 
-      <div class="legend-bar" aria-label="Heatmap status legend">
-        <div class="legend-item">
-          <canvas class="legend-swatch" data-status="1" width="22" height="14" aria-hidden="true"></canvas>
-          <span>Up (normal reading)</span>
+      <article class="panel heatmap-panel">
+        <div class="legend-bar" aria-label="Heatmap status legend">
+          <div class="legend-item">
+            <canvas class="legend-swatch" data-status="1" width="22" height="14" aria-hidden="true"></canvas>
+            <span>Up (normal reading)</span>
+          </div>
+          <div class="legend-item">
+            <canvas class="legend-swatch" data-status="2" width="22" height="14" aria-hidden="true"></canvas>
+            <span>Down (<code translate="no">avail_sec = 0</code>, crosshatch)</span>
+          </div>
+          <div class="legend-item">
+            <canvas class="legend-swatch" data-status="3" width="22" height="14" aria-hidden="true"></canvas>
+            <span>Planned (maintenance, diagonal stripe)</span>
+          </div>
+          <div class="legend-item">
+            <canvas class="legend-swatch" data-status="4" width="22" height="14" aria-hidden="true"></canvas>
+            <span>Sleeping (confirmed Stage 4, dotted)</span>
+          </div>
+          <div class="legend-item">
+            <canvas class="legend-swatch" data-status="0" width="22" height="14" aria-hidden="true"></canvas>
+            <span>Missing (no reading, hollow tick — not outage)</span>
+          </div>
         </div>
-        <div class="legend-item">
-          <canvas class="legend-swatch" data-status="2" width="22" height="14" aria-hidden="true"></canvas>
-          <span>Down (<code translate="no">avail_sec = 0</code>, crosshatch)</span>
-        </div>
-        <div class="legend-item">
-          <canvas class="legend-swatch" data-status="3" width="22" height="14" aria-hidden="true"></canvas>
-          <span>Planned (maintenance, diagonal stripe)</span>
-        </div>
-        <div class="legend-item">
-          <canvas class="legend-swatch" data-status="4" width="22" height="14" aria-hidden="true"></canvas>
-          <span>Sleeping (confirmed Stage 4, dotted)</span>
-        </div>
-        <div class="legend-item">
-          <canvas class="legend-swatch" data-status="0" width="22" height="14" aria-hidden="true"></canvas>
-          <span>Missing (no reading, hollow grid — not outage)</span>
-        </div>
-      </div>
 
-      <div id="heatmap-selection-banner" class="selection-banner" hidden aria-live="polite"></div>
-      <div id="heatmap-state" class="section-state" aria-live="polite"></div>
+        <div id="heatmap-selection-banner" class="selection-banner" hidden aria-live="polite"></div>
+        <div id="heatmap-state" class="section-state" aria-live="polite"></div>
 
-      <div id="heatmap-viewport" class="heatmap-viewport" tabindex="0" aria-label="Scrollable 480 by 576 cell status matrix">
-        <div id="heatmap-inner" class="heatmap-inner">
-          <div id="heatmap-corner" class="heatmap-corner">Site / Cell</div>
-          <canvas id="heatmap-time-axis" class="heatmap-time-axis"></canvas>
-          <canvas id="heatmap-row-labels" class="heatmap-row-labels"></canvas>
-          <canvas id="heatmap-canvas" class="heatmap-canvas"></canvas>
+        <div id="heatmap-viewport" class="heatmap-viewport" tabindex="0" aria-label="Scrollable 480 by 576 cell status matrix">
+          <div id="heatmap-inner" class="heatmap-inner">
+            <div id="heatmap-corner" class="heatmap-corner">Site / Cell</div>
+            <canvas id="heatmap-time-axis" class="heatmap-time-axis"></canvas>
+            <canvas id="heatmap-row-labels" class="heatmap-row-labels"></canvas>
+            <canvas id="heatmap-canvas" class="heatmap-canvas"></canvas>
+          </div>
         </div>
-      </div>
+      </article>
     </section>
 
-    <section aria-labelledby="sleeping-heading" class="panel sleeping-panel">
-      <div class="panel-header">
+    <!-- Page 6: Data Gaps -->
+    <section id="page-data-gaps" class="page-view" data-page="data-gaps" aria-labelledby="gaps-heading" hidden>
+      <div class="page-header">
         <div>
-          <h2 id="sleeping-heading">Confirmed Sleeping Cells</h2>
-          <p class="panel-note">Merged cell-level diagnostics across Day 2 windows (gaps between separate windows excluded from total sleeping duration).</p>
+          <h2 id="gaps-heading" class="page-title">Site Telemetry Data Gaps</h2>
+          <p class="page-lead">Intervals where every cell on a site simultaneously lacked telemetry. Missing data is never treated or counted as a network outage.</p>
         </div>
       </div>
-      <div id="sleeping-state" class="section-state" aria-live="polite"></div>
-      <div id="sleeping-grid" class="sleeping-grid"></div>
+
+      <div class="kpi-grid kpi-grid-three">
+        <article class="kpi-card kpi-card-lavender">
+          <span class="kpi-label">Site-Wide Gaps</span>
+          <strong id="gaps-total-count" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">All site cells absent simultaneously</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Total Missing Slots</span>
+          <strong id="gaps-missing-slots" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Five-minute intervals affected</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Affected Sites</span>
+          <strong id="gaps-affected-sites" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Distinct sites with full-site gaps</span>
+        </article>
+      </div>
+
+      <article class="panel">
+        <div class="gap-policy-banner" role="note">
+          <strong>Telemetry Quality Policy:</strong> A missing reading does not mean <code translate="no">avail_sec = 0</code>. Every gap interval is explicitly marked <span class="badge badge-gap">No data — not counted as an outage</span> and excluded from incident totals.
+        </div>
+
+        <div id="gaps-state" class="section-state" aria-live="polite"></div>
+
+        <div id="gaps-table-wrap" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Site</th>
+                <th scope="col">Start (IST)</th>
+                <th scope="col">End (IST)</th>
+                <th scope="col">Missing Slots</th>
+                <th scope="col">Duration</th>
+                <th scope="col">Classification</th>
+                <th scope="col">Matrix</th>
+              </tr>
+            </thead>
+            <tbody id="gaps-tbody"></tbody>
+          </table>
+        </div>
+      </article>
     </section>
 
-    <section aria-labelledby="gaps-heading" class="panel gaps-panel">
-      <div class="panel-header">
+    <!-- Page 7: Workers -->
+    <section id="page-workers" class="page-view" data-page="workers" aria-labelledby="workers-heading" hidden>
+      <div class="page-header">
         <div>
-          <h2 id="gaps-heading">Site Telemetry Data Gaps</h2>
-          <p class="panel-note">Intervals where every cell on a site lacked a reading. Never classified or counted as network outages.</p>
+          <h2 id="workers-heading" class="page-title">Multiprocessing Workers</h2>
+          <p id="workers-subtitle" class="page-lead">Deterministic CRC32 site-to-worker routing and stored/recorded execution telemetry.</p>
         </div>
       </div>
-      <div id="gaps-state" class="section-state" aria-live="polite"></div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Site</th>
-              <th scope="col">Start (IST)</th>
-              <th scope="col">End (IST)</th>
-              <th scope="col">Missing Slots</th>
-              <th scope="col">Missing Duration</th>
-              <th scope="col">Classification</th>
-              <th scope="col">Matrix</th>
-            </tr>
-          </thead>
-          <tbody id="gaps-tbody"></tbody>
-        </table>
+
+      <div id="workers-state" class="section-state" aria-live="polite"></div>
+
+      <div class="kpi-grid kpi-grid-compact">
+        <article class="kpi-card kpi-card-lavender">
+          <span class="kpi-label">Configured Workers</span>
+          <strong id="wrk-count" class="kpi-value tabular">—</strong>
+          <span id="wrk-routing" class="kpi-sub">CRC32(site_id) % workers</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Sites Routed</span>
+          <strong id="wrk-total-sites" class="kpi-value tabular">—</strong>
+          <span class="kpi-sub">Balanced across active pool</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Run Telemetry</span>
+          <strong id="wrk-telemetry-status" class="kpi-value">—</strong>
+          <span id="wrk-telemetry-sub" class="kpi-sub">MongoDB worker_runs check</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Last Run Duration</span>
+          <strong id="wrk-total-duration" class="kpi-value tabular">—</strong>
+          <span id="wrk-last-run-sub" class="kpi-sub">Measured pipeline runtime</span>
+        </article>
       </div>
+
+      <div id="worker-selector-bar" class="worker-selector-bar" role="navigation" aria-label="Worker views"></div>
+
+      <div id="workers-overview-grid" class="workers-overview-grid"></div>
+
+      <article id="worker-detail-panel" class="panel worker-detail-panel" hidden>
+        <div class="panel-header-compact">
+          <div>
+            <h3 id="worker-detail-title" class="panel-title">Worker Details</h3>
+            <p id="worker-detail-note" class="panel-note"></p>
+          </div>
+          <a href="#/workers" class="btn-secondary">All Workers</a>
+        </div>
+        <div id="worker-detail-metrics" class="worker-detail-metrics"></div>
+        <div class="worker-sites-header">
+          <h4 class="sub-heading">Assigned Sites &amp; Stored Clean Readings</h4>
+          <label for="worker-site-search" class="sr-only">Filter assigned sites</label>
+          <input
+            id="worker-site-search"
+            name="worker-site-search"
+            type="search"
+            class="control-input"
+            placeholder="Filter assigned sites…"
+            autocomplete="off"
+            spellcheck="false"
+          >
+        </div>
+        <div id="worker-sites-grid" class="worker-sites-grid"></div>
+      </article>
     </section>
   </main>
 

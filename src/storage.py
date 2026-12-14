@@ -58,6 +58,15 @@ def save_analytics_summary(db: Database, summary_doc: dict) -> None:
     )
 
 
+def save_worker_run_stats(db: Database, run_doc: dict) -> None:
+    """Idempotently store the latest Stage 1 worker execution telemetry."""
+    db["worker_runs"].replace_one(
+        {"_id": "latest_run"},
+        run_doc,
+        upsert=True,
+    )
+
+
 def ensure_stage3_indexes(db: Database) -> None:
     """Create indexes on the incidents collection idempotently."""
     incidents = db["incidents"]

@@ -6,8 +6,10 @@ from fastapi.testclient import TestClient
 from pymongo.errors import PyMongoError
 
 from api.main import create_app
-from api.routes import get_cell_meta, get_db
+from api.routes import get_cell_meta, get_db, get_settings
+from src.config import Settings
 from src.models import CellMetadata
+from src.router import route_site_to_worker
 from src.storage import get_mongo_client
 
 
@@ -280,7 +282,173 @@ def test_stage5_database_error_returns_503():
             return _BrokenCollection()
 
     client = _make_client_with_db(_BrokenDB(), _sample_metadata())
-    for path in ["/api/summary", "/api/incidents", "/api/sleeping-cells", "/api/heatmap", "/api/data-gaps"]:
+    for path in [
+        "/api/summary",
+        "/api/incidents",
+        "/api/sleeping-cells",
+        "/api/heatmap",
+        "/api/data-gaps",
+        "/api/analytics",
+        "/api/workers",
+    ]:
         res = client.get(path)
         assert res.status_code == 503
         assert "detail" in res.json()
+
+
+def test_analytics_and_workers_endpoints_with_unrecorded_and_recorded_telemetry():
+    test_db_name = "digiplus_kpi_test_redesign_api"
+    mongo_client = get_mongo_client("mongodb://localhost:27017")
+    mongo_client.drop_database(test_db_name)
+    db = mongo_client[test_db_name]
+
+    try:
+        meta = _sample_metadata()
+        db["analytics_summary"].insert_one(
+            {
+                "_id": "kpi_summary",
+                "readings_processed": 5,
+                "total_traffic_bytes": 2_500_000_000,
+                "total_traffic_gb": 2.50,
+                "mean_prb": 42.5,
+                "counter_restarts": 1,
+            }
+        )
+        db["readings"].insert_many(
+            [
+                {
+                    "cell_id": "MH0001-1",
+                    "site_id": "MH0001",
+                    "vendor": "ALPHA",
+                    "band_mhz": 700,
+                    "ts": _ts(1, 0),
+                    "dl_bytes_total": 1_000,
+                    "traffic_bytes": 0,
+                    "normalized_prb": 25.0,
+                    "avail_sec": 300,
+                },
+                {
+                    "cell_id": "MH0001-1",
+                    "site_id": "MH0001",
+                    "vendor": "ALPHA",
+                    "band_mhz": 700,
+                    "ts": _ts(1, 5),
+                    "dl_bytes_total": 1_000_001_000,
+                    "traffic_bytes": 1_000_000_000,
+                    "normalized_prb": 45.0,
+                    "avail_sec": 300,
+                },
+                {
+                    "cell_id": "MH0001-1",
+                    "site_id": "MH0001",
+                    "vendor": "ALPHA",
+                    "band_mhz": 700,
+                    "ts": _ts(1, 10),
+                    "dl_bytes_total": 500_000_000,
+                    "traffic_bytes": 500_000_000,
+                    "normalized_prb": None,
+                    "avail_sec": 0,
+                },
+                {
+                    "cell_id": "MH0002-1",
+                    "site_id": "MH0002",
+                    "vendor": "CHARLIE",
+                    "band_mhz": 700,
+                    "ts": _ts(2, 0),
+                    "dl_bytes_total": 1_000_000_000,
+                    "traffic_bytes": 1_000_000_000,
+                    "normalized_prb": 57.5,
+                    "avail_sec": 300,
+                },
+            ]
+        )
+
+        test_settings = Settings(workers=2, mongo_db_name=test_db_name)
+        app = create_app()
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[get_cell_meta] = lambda: meta
+        app.dependency_overrides[get_settings] = lambda: test_settings
+        client = TestClient(app)
+
+        # /api/analytics assertions
+        r_ana = client.get("/api/analytics")
+        assert r_ana.status_code == 200
+        ana = r_ana.json()
+        assert ana["total_traffic_gb"] == 2.5
+        assert ana["mean_prb"] == 42.5
+        assert ana["valid_prb_count"] == 3
+        assert ana["empty_prb_count"] == 1
+        assert ana["counter_restarts"] == 1
+        assert len(ana["hourly_series"]) == 2
+        assert [v["vendor"] for v in ana["by_vendor"]] == ["ALPHA", "CHARLIE"]
+        assert sum(b["count"] for b in ana["prb_histogram"]) == 3
+        assert ana["top_restart_cells"][0]["cell_id"] == "MH0001-1"
+        assert ana["top_restart_cells"][0]["counter_restarts"] == 1
+
+        # /api/workers without worker_runs -> genuine "Not recorded" fallback + real site routing
+        r_wrk = client.get("/api/workers")
+        assert r_wrk.status_code == 200
+        wrk = r_wrk.json()
+        assert wrk["configured_workers"] == 2
+        assert wrk["telemetry_recorded"] is False
+        assert wrk["total_sites"] == 2
+        assert len(wrk["workers"]) == 2
+        for item in wrk["workers"]:
+            assert item["telemetry_recorded"] is False
+            assert item["status"] == "Not recorded"
+            assert item["rows_processed"] is None
+            assert item["batches_processed"] is None
+            assert item["duration_seconds"] is None
+            assert item["throughput_rows_per_sec"] is None
+
+        expected_w_mh0001 = route_site_to_worker("MH0001", 2)
+        expected_w_mh0002 = route_site_to_worker("MH0002", 2)
+        worker_map = {w["worker_index"]: w for w in wrk["workers"]}
+        assert any(s["site_id"] == "MH0001" for s in worker_map[expected_w_mh0001]["assigned_sites"])
+        assert any(s["site_id"] == "MH0002" for s in worker_map[expected_w_mh0002]["assigned_sites"])
+
+        # Now seed worker_runs._id == "latest_run" matching 2 workers
+        db["worker_runs"].insert_one(
+            {
+                "_id": "latest_run",
+                "workers_count": 2,
+                "recorded_at_utc": _ts(3, 0),
+                "total_duration_seconds": 1.25,
+                "workers": [
+                    {
+                        "worker_id": 0,
+                        "raw_received": 3,
+                        "batches_processed": 1,
+                        "duplicates_resolved": 0,
+                        "finalized_written": 3,
+                        "duration_seconds": 0.45,
+                        "throughput_rows_per_sec": 6.7,
+                        "status": "Completed",
+                        "errors": 0,
+                    },
+                    {
+                        "worker_id": 1,
+                        "raw_received": 1,
+                        "batches_processed": 1,
+                        "duplicates_resolved": 0,
+                        "finalized_written": 1,
+                        "duration_seconds": 0.35,
+                        "throughput_rows_per_sec": 2.9,
+                        "status": "Completed",
+                        "errors": 0,
+                    },
+                ],
+            }
+        )
+        r_wrk_rec = client.get("/api/workers")
+        assert r_wrk_rec.status_code == 200
+        wrk_rec = r_wrk_rec.json()
+        assert wrk_rec["telemetry_recorded"] is True
+        assert wrk_rec["total_duration_seconds"] == 1.25
+        assert wrk_rec["workers"][0]["status"] == "Completed"
+        assert wrk_rec["workers"][0]["rows_processed"] == 3
+        assert wrk_rec["workers"][0]["batches_processed"] == 1
+        assert wrk_rec["workers"][1]["throughput_rows_per_sec"] == 2.9
+    finally:
+        mongo_client.drop_database(test_db_name)
+        mongo_client.close()

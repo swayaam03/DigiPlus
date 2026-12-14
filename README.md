@@ -73,6 +73,7 @@ DigiPlus/
 ├── docker-compose.yml
 ├── requirements.txt
 ├── README.md
+├── Design.md                 # Visual system, colour palette, navigation, and component guide
 ├── run_all.py                # Single command to run Stages 1-4 sequentially
 ├── api/
 │   ├── __init__.py
@@ -82,9 +83,9 @@ DigiPlus/
 │   ├── services.py           # Read-only MongoDB query & aggregation services
 │   └── time_utils.py         # UTC ISO formatting & 5-minute time-axis helpers
 ├── static/
-│   ├── index.html            # Dark-mode NOC engineer console
-│   ├── styles.css            # Accessible dark NOC styling & responsive layout
-│   └── app.js                # Vanilla JS Canvas heatmap, SVG charts, IST formatting
+│   ├── index.html            # Light-mode 7-page SaaS analytics console shell
+│   ├── styles.css            # Lavender/purple/pink design system, pill nav, responsive grid
+│   └── app.js                # Hash router, gliding nav pill, pure-DOM SVG charts, Canvas heatmap
 ├── scripts/
 │   ├── run_pipeline.py       # CLI entrypoint for Stage 1 ingestion
 │   ├── run_stage2.py         # CLI entrypoint for Stage 2 traffic & PRB analytics
@@ -264,6 +265,12 @@ python -m pytest -v
 - **Secondary indexes:** `{ cell_id: 1, start: 1 }` (`idx_cell_start`) and `{ site_id: 1 }` (`idx_sleeping_site`).
 - **Document fields:** `cell_id`, `site_id`, `start` (UTC), `end` (UTC), `duration_minutes`, `consecutive_slots`, `day1_traffic_bytes`, `day2_traffic_bytes`, `day1_average_traffic_bytes`, `day2_average_traffic_bytes`, `traffic_ratio`, `rrc_conn_evidence` (`day1_total`, `day2_total`, `day1_avg`, `day2_avg`, `day1_values`, `day2_values`), `call_attempts_evidence` (`day1_total`, `day2_total`, `day1_avg`, `day2_avg`, `day1_values`, `day2_values`), `peer_evidence` (`total_peers`, `active_peers`, `active_peer_ratio`, `passed`, `peers`), `is_decommissioned`, `reason`, `thresholds`, `created_at`, `updated_at`.
 
+### `worker_runs` collection (Optional Stage 1 Execution Telemetry)
+
+- **Document `_id`:** `"latest_run"` (persisted on Stage 1 pipeline completion by `src/pipeline.py`).
+- **Document fields:** `workers_count`, `recorded_at_utc`, `total_duration_seconds`, `raw_rows_read`, `workers` (list of `{ worker_id, raw_received, batches_processed, duplicates_resolved, finalized_written, late_after_finalize, duration_seconds, throughput_rows_per_sec, status, errors }`).
+- **Missing telemetry behaviour:** When `worker_runs._id == "latest_run"` is absent or mismatches `Settings.workers`, `/api/workers` and the Workers console pages display `"Not recorded"` honestly for execution metrics while showing real deterministic `CRC32(site_id) % workers` assignments and MongoDB `readings` counts per site.
+
 ## 14. API Documentation
 
 The FastAPI backend (`api/`) is strictly **read-only**—it reads precomputed Stage 1–4 MongoDB collections without modifying data or rerunning detection rules. All API timestamps are machine-readable UTC ISO-8601 strings (`Z`) while the console formats every timestamp in **IST (`Asia/Kolkata`)**.
@@ -271,27 +278,32 @@ The FastAPI backend (`api/`) is strictly **read-only**—it reads precomputed St
 | Endpoint | MongoDB Collections Used | Purpose & Response Behavior |
 | --- | --- | --- |
 | `GET /api/summary` | `analytics_summary`, `readings` (min/max `ts`) | Returns stored clean reading count, total traffic (bytes & GB), unplanned/planned incident counts, mean PRB, sleeping cell counts/IDs, and dataset/freshness timestamps. Returns HTTP `404` if summary has not been generated yet. |
+| `GET /api/analytics` | `analytics_summary`, `readings` | Returns 48-hour IST/UTC hourly traffic & mean PRB series, vendor breakdown (`ALPHA`, `BRAVO`, `CHARLIE`), 10%-bucket PRB histogram, counter restart leaders, and per-cell analytics table. |
 | `GET /api/incidents` | `incidents` | Returns stored site-level incidents sorted **unplanned first**, then **planned**, ordered chronologically by `start_ts`, including affected cell IDs, duration, and maintenance ticket/reason. |
 | `GET /api/sleeping-cells` | `sleeping_cells` | Aggregates stored Stage 4 window documents into **one entry per sleeping cell**, summing total sleeping duration (excluding gaps between separate windows) and merging Day 1 vs Day 2 traffic, `rrc_conn`, `call_attempts`, and peer evidence. |
 | `GET /api/heatmap` | `readings`, `incidents`, `sleeping_cells`, `cells.csv` | Returns compact 576-character status strings for all 480 cells (`cell_count`, `slot_count`, `dimensions_valid`, `time_axis`, `rows`) for the HTML Canvas matrix. |
 | `GET /api/data-gaps` | `readings`, `cells.csv` | Finds consecutive 5-minute slots where **all** cells of a site lack readings, grouping them into intervals labeled `"No data — not counted as an outage"`. Never classified or counted as outages. |
+| `GET /api/workers` | `readings`, `worker_runs`, `cells.csv` | Returns configured worker count (`Settings.workers`), deterministic `CRC32(site_id) % workers` site allocations, stored clean reading counts per site, and persisted execution telemetry (or `"Not recorded"` when absent). |
 
 Database connectivity errors return HTTP `503 Service Unavailable`.
 
 ## 15. Console Features & Heatmap Semantics
 
-- **NOC Engineer Console (`static/index.html`, `static/styles.css`, `static/app.js`):**
-  - Dark NOC theme (`#0D1117` / `#151B23`), plain HTML/CSS/vanilla JS (no build step or frontend framework), `tabular-nums`, IST (`Asia/Kolkata`) formatting via `Intl.DateTimeFormat`, safe DOM rendering without `innerHTML`, independent endpoint error banners with Retry actions.
-  - **Shift Header & 6 Summary Cards:** Dataset IST window, processing freshness timestamp, API load status, and cards for Clean Readings, Total Traffic (GB), Unplanned Incidents, Planned Incidents, Mean PRB, and Sleeping Cells.
-  - **Incident Queue:** Unplanned-first table with classification filter, sort controls, site/cell search, clickable affected-cell chips, and one-click matrix navigation.
-  - **480 × 576 Canvas Heatmap:** Offscreen-cached HTML Canvas matrix with sticky site-grouped cell labels, synchronized IST time axis, hover tooltip with incident/sleeping evidence, selection highlight box, and 5 color + pattern-coded statuses (accessible for color-vision deficiency):
-    1. `0` — **Missing** (slate + hollow horizontal tick): no reading exists for `(cell_id, slot_ts)`. Never treated as Down.
-    2. `3` — **Planned** (cobalt blue + diagonal stripe): reading exists inside a stored planned maintenance incident.
-    3. `2` — **Down** (crimson + X crosshatch): reading exists with `avail_sec == 0` outside planned maintenance.
-    4. `4` — **Sleeping** (amber + dotted pattern): reading exists inside a confirmed Stage 4 sleeping-cell window.
-    5. `1` — **Up** (muted teal-green solid): reading exists and is none of the above.
-  - **Confirmed Sleeping Cells:** One merged card per cell showing overall IST span, individual window jump buttons, total sleeping duration (excluding gaps), inline SVG Day 1 vs Day 2 traffic drop comparison, RRC & Call Attempts deltas, and peer traffic breakdown.
-  - **Site Telemetry Data Gaps:** Dedicated section (separate from incidents) showing site-wide missing intervals labeled `No data — not counted as an outage`.
+- **Redesigned 7-Page Analytics Console (`static/index.html`, `static/styles.css`, `static/app.js`, documented in `Design.md`):**
+  - **Visual System:** Light-mode telecom SaaS interface (`#F7F7FB` near-white background, `#FFFFFF` and `#F3F0FF` lavender cards, `#6D28D9` purple primary accent, `#EC4899` pink comparison accent, `Inter` typography, `18px` rounded corners, zero `innerHTML`).
+  - **Top Pill Navigation & Routing:** Horizontal 7-page pill navigation bar (`Overview`, `Analytics`, `Incidents`, `Sleeping Cells`, `Heatmap`, `Data Gaps`, `Workers`) with an animated gliding active indicator pill (`#nav-pill-indicator`), URL hash routing (`#/overview`, `#/analytics`, `#/incidents`, `#/sleeping-cells`, `#/heatmap`, `#/data-gaps`, `#/workers`, `#/workers/<n>`), browser Back/Forward support via `hashchange`, and `prefers-reduced-motion` support.
+  - **Overview (`#/overview`):** 6 KPI cards, hourly traffic bar chart (purple), hourly mean PRB line+area chart (pink/purple), priority outage digest, sleeping-cell summary, and telemetry completeness status.
+  - **Analytics (`#/analytics`):** Full 48h hourly traffic chart, vendor-level grouped Traffic vs PRB chart (`ALPHA`, `BRAVO`, `CHARLIE`), 10%-bucket PRB histogram, counter restart chips, and searchable/sortable 480-cell table jumping to `#/heatmap`.
+  - **Incidents (`#/incidents`):** Summary counters + unplanned-first filterable/sortable queue with clickable cell chips jumping directly to `#/heatmap`.
+  - **Sleeping Cells (`#/sleeping-cells`):** One merged card per confirmed cell, Day 1 (purple) vs Day 2 (pink) comparison chart, RRC/Calls/Peers evidence, clickable window chips -> `#/heatmap`.
+  - **Heatmap (`#/heatmap`):** Offscreen-cached HTML Canvas `480 × 576` matrix with sticky site-grouped labels, IST time axis, hover tooltip with evidence, selection highlight box, and 5 color + pattern-coded statuses (accessible for color-vision deficiency):
+    1. `0` — **Missing** (neutral slate `#E5E7EB` + hollow horizontal tick): no reading exists for `(cell_id, slot_ts)`. Never treated as Down.
+    2. `3` — **Planned** (indigo/purple `#4F46E5` + diagonal stripe): reading exists inside a stored planned maintenance incident.
+    3. `2` — **Down** (crimson `#DC2626` + white X crosshatch): reading exists with `avail_sec == 0` outside planned maintenance.
+    4. `4` — **Sleeping** (amber `#F59E0B` + dark dotted pattern): reading exists inside a confirmed Stage 4 sleeping-cell window.
+    5. `1` — **Up** (emerald green `#10B981` solid): reading exists and is none of the above.
+  - **Data Gaps (`#/data-gaps`):** Dedicated policy & gap inspection page showing site-wide missing telemetry intervals labeled `No data — not counted as an outage`, or a clear continuity confirmation banner when 0 gaps exist.
+  - **Workers (`#/workers` & `#/workers/<n>`):** Dynamic overview cards and dedicated `Worker 1` … `Worker N` views driven by `Settings.workers`, showing deterministic `CRC32` site assignments, per-site stored MongoDB counts, and genuine execution telemetry (`"Not recorded"` when unpersisted).
 
 *(Browser screenshots were not captured during verification because Chrome remote debugging was not active on the host; endpoint and JS DOM/Canvas verification were executed via `httpx`, FastAPI `TestClient`, and Node.js.)*
 

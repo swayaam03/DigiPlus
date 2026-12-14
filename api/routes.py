@@ -8,21 +8,25 @@ from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
 from api.schemas import (
+    AnalyticsResponse,
     DataGapsResponse,
     HeatmapResponse,
     IncidentsResponse,
     SleepingCellsResponse,
     SummaryResponse,
+    WorkersResponse,
 )
 from api.services import (
     SummaryNotFoundError,
+    get_analytics,
     get_data_gaps,
     get_heatmap,
     get_incidents,
     get_sleeping_cells,
     get_summary,
+    get_workers,
 )
-from src.config import get_settings
+from src.config import Settings, get_settings
 from src.metadata import load_cell_metadata
 from src.models import CellMetadata
 from src.storage import get_mongo_client
@@ -119,4 +123,35 @@ def read_data_gaps(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Database unavailable while detecting data gaps: {exc}",
+        ) from exc
+
+
+@router.get("/analytics", response_model=AnalyticsResponse)
+def read_analytics(
+    db: Database = Depends(get_db),
+    cell_meta: dict[str, CellMetadata] = Depends(get_cell_meta),
+) -> AnalyticsResponse:
+    """Return MongoDB-backed hourly, vendor, PRB distribution, and cell-level analytics."""
+    try:
+        return get_analytics(db, cell_meta)
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Database unavailable while computing analytics: {exc}",
+        ) from exc
+
+
+@router.get("/workers", response_model=WorkersResponse)
+def read_workers(
+    db: Database = Depends(get_db),
+    cell_meta: dict[str, CellMetadata] = Depends(get_cell_meta),
+    settings: Settings = Depends(get_settings),
+) -> WorkersResponse:
+    """Return deterministic site-to-worker assignments, stored counts, and recorded run telemetry if present."""
+    try:
+        return get_workers(db, settings, cell_meta)
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Database unavailable while reading workers: {exc}",
         ) from exc

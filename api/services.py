@@ -7,21 +7,31 @@ from pymongo import ASCENDING
 from pymongo.database import Database
 
 from api.schemas import (
+    AnalyticsResponse,
+    CellAnalyticsItem,
     CellIncidentRef,
     DataGapItem,
     DataGapsResponse,
     HeatmapResponse,
     HeatmapRow,
+    HourlyMetricItem,
     IncidentItem,
     IncidentsResponse,
     PeerCellEvidenceItem,
+    PrbBucketItem,
     SleepingCellItem,
     SleepingCellsResponse,
     SleepingWindowItem,
     SummaryResponse,
+    VendorMetricItem,
+    WorkerItem,
+    WorkerSiteItem,
+    WorkersResponse,
 )
 from api.time_utils import build_time_axis, ensure_utc, to_utc_iso
+from src.config import Settings
 from src.models import CellMetadata
+from src.router import route_site_to_worker
 
 EXPECTED_CELL_COUNT = 480
 EXPECTED_SLOT_COUNT = 576
@@ -559,4 +569,357 @@ def get_data_gaps(
         total_missing_slots=total_missing_slots,
         label=DATA_GAP_LABEL,
         gaps=gaps,
+    )
+
+
+def get_analytics(
+    db: Database,
+    cell_metadata: dict[str, CellMetadata],
+) -> AnalyticsResponse:
+    """Compute genuine MongoDB-backed hourly, vendor, PRB-histogram, and cell-level analytics."""
+    summary_doc = db["analytics_summary"].find_one({"_id": "kpi_summary"}) or {}
+    readings_col = db["readings"]
+
+    hourly_raw = list(
+        readings_col.aggregate(
+            [
+                {
+                    "$group": {
+                        "_id": {
+                            "$dateToString": {
+                                "format": "%Y-%m-%dT%H:00:00Z",
+                                "date": "$ts",
+                            }
+                        },
+                        "traffic_bytes": {"$sum": {"$ifNull": ["$traffic_bytes", 0]}},
+                        "prb_sum": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$ne": ["$normalized_prb", None]},
+                                    "$normalized_prb",
+                                    0.0,
+                                ]
+                            }
+                        },
+                        "prb_count": {
+                            "$sum": {
+                                "$cond": [{"$ne": ["$normalized_prb", None]}, 1, 0]
+                            }
+                        },
+                        "reading_count": {"$sum": 1},
+                        "down_slots": {
+                            "$sum": {"$cond": [{"$eq": ["$avail_sec", 0]}, 1, 0]}
+                        },
+                    }
+                },
+                {"$sort": {"_id": 1}},
+            ]
+        )
+    )
+
+    hourly_series = [
+        HourlyMetricItem(
+            hour_utc=row["_id"],
+            traffic_bytes=int(row["traffic_bytes"]),
+            traffic_gb=round(int(row["traffic_bytes"]) / 1_000_000_000, 3),
+            mean_prb=(
+                round(float(row["prb_sum"]) / int(row["prb_count"]), 2)
+                if int(row["prb_count"]) > 0
+                else None
+            ),
+            reading_count=int(row["reading_count"]),
+            down_slots=int(row["down_slots"]),
+        )
+        for row in hourly_raw
+    ]
+
+    vendor_cell_counts: dict[str, int] = defaultdict(int)
+    for meta in cell_metadata.values():
+        vendor_cell_counts[meta.vendor] += 1
+
+    vendor_raw = list(
+        readings_col.aggregate(
+            [
+                {
+                    "$group": {
+                        "_id": "$vendor",
+                        "traffic_bytes": {"$sum": {"$ifNull": ["$traffic_bytes", 0]}},
+                        "reading_count": {"$sum": 1},
+                        "prb_sum": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$ne": ["$normalized_prb", None]},
+                                    "$normalized_prb",
+                                    0.0,
+                                ]
+                            }
+                        },
+                        "valid_prb_count": {
+                            "$sum": {
+                                "$cond": [{"$ne": ["$normalized_prb", None]}, 1, 0]
+                            }
+                        },
+                    }
+                },
+                {"$sort": {"_id": 1}},
+            ]
+        )
+    )
+
+    by_vendor = [
+        VendorMetricItem(
+            vendor=str(row["_id"]),
+            cell_count=vendor_cell_counts.get(str(row["_id"]), 0),
+            reading_count=int(row["reading_count"]),
+            valid_prb_count=int(row["valid_prb_count"]),
+            traffic_bytes=int(row["traffic_bytes"]),
+            traffic_gb=round(int(row["traffic_bytes"]) / 1_000_000_000, 2),
+            mean_prb=(
+                round(float(row["prb_sum"]) / int(row["valid_prb_count"]), 2)
+                if int(row["valid_prb_count"]) > 0
+                else None
+            ),
+        )
+        for row in vendor_raw
+    ]
+
+    # PRB 10% histogram buckets (0-100%)
+    bucket_counts = [0] * 10
+    restarts_by_cell: dict[str, int] = defaultdict(int)
+    prev_counter: dict[str, int] = {}
+    valid_prb_count = 0
+    empty_prb_count = 0
+    total_restarts = 0
+
+    cell_stats_raw = {
+        row["_id"]: row
+        for row in readings_col.aggregate(
+            [
+                {
+                    "$group": {
+                        "_id": "$cell_id",
+                        "site_id": {"$first": "$site_id"},
+                        "vendor": {"$first": "$vendor"},
+                        "band_mhz": {"$first": "$band_mhz"},
+                        "traffic_bytes": {"$sum": {"$ifNull": ["$traffic_bytes", 0]}},
+                        "reading_count": {"$sum": 1},
+                        "prb_sum": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$ne": ["$normalized_prb", None]},
+                                    "$normalized_prb",
+                                    0.0,
+                                ]
+                            }
+                        },
+                        "valid_prb_count": {
+                            "$sum": {
+                                "$cond": [{"$ne": ["$normalized_prb", None]}, 1, 0]
+                            }
+                        },
+                        "empty_prb_count": {
+                            "$sum": {
+                                "$cond": [{"$eq": ["$normalized_prb", None]}, 1, 0]
+                            }
+                        },
+                        "down_slots": {
+                            "$sum": {"$cond": [{"$eq": ["$avail_sec", 0]}, 1, 0]}
+                        },
+                    }
+                }
+            ]
+        )
+    }
+
+    for doc in (
+        readings_col.find(
+            {},
+            {"_id": 0, "cell_id": 1, "dl_bytes_total": 1, "normalized_prb": 1},
+        )
+        .sort([("cell_id", ASCENDING), ("ts", ASCENDING)])
+        .batch_size(8000)
+    ):
+        cid = doc["cell_id"]
+        counter_val = doc.get("dl_bytes_total")
+        if counter_val is not None:
+            counter = int(counter_val)
+            prev = prev_counter.get(cid)
+            if prev is not None and counter < prev:
+                restarts_by_cell[cid] += 1
+                total_restarts += 1
+            prev_counter[cid] = counter
+
+        prb = doc.get("normalized_prb")
+        if prb is None:
+            empty_prb_count += 1
+        else:
+            valid_prb_count += 1
+            idx = min(9, max(0, int(float(prb) // 10)))
+            bucket_counts[idx] += 1
+
+    prb_histogram = [
+        PrbBucketItem(
+            label=f"{i * 10}–{(i + 1) * 10}%",
+            min_pct=i * 10,
+            max_pct=(i + 1) * 10,
+            count=bucket_counts[i],
+        )
+        for i in range(10)
+    ]
+
+    cells_out: list[CellAnalyticsItem] = []
+    for cid, row in cell_stats_raw.items():
+        v_count = int(row["valid_prb_count"])
+        t_bytes = int(row["traffic_bytes"])
+        cells_out.append(
+            CellAnalyticsItem(
+                cell_id=cid,
+                site_id=str(row["site_id"]),
+                vendor=str(row["vendor"]),
+                band_mhz=int(row["band_mhz"]),
+                traffic_bytes=t_bytes,
+                traffic_gb=round(t_bytes / 1_000_000_000, 3),
+                mean_prb=round(float(row["prb_sum"]) / v_count, 2) if v_count > 0 else None,
+                reading_count=int(row["reading_count"]),
+                empty_prb_count=int(row["empty_prb_count"]),
+                down_slots=int(row["down_slots"]),
+                counter_restarts=restarts_by_cell.get(cid, 0),
+            )
+        )
+
+    cells_out.sort(key=lambda c: (-c.traffic_bytes, c.cell_id))
+    top_restart_cells = sorted(
+        [c for c in cells_out if c.counter_restarts > 0],
+        key=lambda c: (-c.counter_restarts, -c.traffic_bytes, c.cell_id),
+    )[:15]
+
+    total_readings = sum(c.reading_count for c in cells_out)
+    total_bytes = sum(c.traffic_bytes for c in cells_out)
+    mean_prb = float(summary_doc.get("mean_prb", 0.0))
+    if not summary_doc and valid_prb_count > 0:
+        prb_total_sum = sum(float(r["prb_sum"]) for r in cell_stats_raw.values())
+        mean_prb = round(prb_total_sum / valid_prb_count, 2)
+
+    slot_span = len(hourly_series) * 12 if hourly_series else 0
+    expected_capacity = len(cell_metadata) * max(slot_span, EXPECTED_SLOT_COUNT if total_readings > 0 else 0)
+
+    return AnalyticsResponse(
+        total_traffic_gb=float(summary_doc.get("total_traffic_gb", round(total_bytes / 1_000_000_000, 2))),
+        mean_prb=mean_prb,
+        clean_readings=int(summary_doc.get("readings_processed", total_readings)),
+        valid_prb_count=valid_prb_count,
+        empty_prb_count=empty_prb_count,
+        counter_restarts=int(summary_doc.get("counter_restarts", total_restarts)),
+        expected_slot_capacity=expected_capacity,
+        hourly_series=hourly_series,
+        by_vendor=by_vendor,
+        prb_histogram=prb_histogram,
+        top_restart_cells=top_restart_cells,
+        cells=cells_out,
+    )
+
+
+def get_workers(
+    db: Database,
+    settings: Settings,
+    cell_metadata: dict[str, CellMetadata],
+) -> WorkersResponse:
+    """Return configured worker site assignments, stored reading counts, and recorded run telemetry if present."""
+    num_workers = settings.workers
+    sites = sorted({m.site_id for m in cell_metadata.values()})
+
+    # Exact stored reading counts per site from MongoDB
+    stored_by_site = {
+        str(row["_id"]): int(row["stored_rows"])
+        for row in db["readings"].aggregate(
+            [{"$group": {"_id": "$site_id", "stored_rows": {"$sum": 1}}}]
+        )
+    }
+
+    sites_by_worker: dict[int, list[str]] = {i: [] for i in range(num_workers)}
+    for site_id in sites:
+        w_idx = route_site_to_worker(site_id, num_workers)
+        sites_by_worker[w_idx].append(site_id)
+
+    run_doc = db["worker_runs"].find_one({"_id": "latest_run"})
+    telemetry_by_idx: dict[int, dict] = {}
+    has_matching_telemetry = False
+    if run_doc and int(run_doc.get("workers_count", -1)) == num_workers:
+        has_matching_telemetry = True
+        for w_entry in run_doc.get("workers", []):
+            telemetry_by_idx[int(w_entry["worker_id"])] = w_entry
+
+    workers_out: list[WorkerItem] = []
+    for idx in range(num_workers):
+        assigned = sites_by_worker[idx]
+        site_items = [
+            WorkerSiteItem(
+                site_id=sid,
+                stored_clean_readings=stored_by_site.get(sid, 0),
+            )
+            for sid in assigned
+        ]
+        stored_total = sum(s.stored_clean_readings for s in site_items)
+        tel = telemetry_by_idx.get(idx) if has_matching_telemetry else None
+
+        if tel is not None:
+            raw_err = tel.get("errors")
+            err_text = None if raw_err in (None, "", 0) else str(raw_err)
+            workers_out.append(
+                WorkerItem(
+                    worker_number=idx + 1,
+                    worker_index=idx,
+                    assigned_site_count=len(assigned),
+                    assigned_sites=site_items,
+                    stored_clean_readings=stored_total,
+                    telemetry_recorded=True,
+                    rows_processed=tel.get("raw_received"),
+                    batches_processed=tel.get("batches_processed"),
+                    duplicates_resolved=tel.get("duplicates_resolved"),
+                    finalized_written=tel.get("finalized_written"),
+                    duration_seconds=tel.get("duration_seconds"),
+                    throughput_rows_per_sec=tel.get("throughput_rows_per_sec"),
+                    status=str(tel.get("status", "Completed")),
+                    errors=err_text,
+                )
+            )
+        else:
+            workers_out.append(
+                WorkerItem(
+                    worker_number=idx + 1,
+                    worker_index=idx,
+                    assigned_site_count=len(assigned),
+                    assigned_sites=site_items,
+                    stored_clean_readings=stored_total,
+                    telemetry_recorded=False,
+                    rows_processed=None,
+                    batches_processed=None,
+                    duplicates_resolved=None,
+                    finalized_written=None,
+                    duration_seconds=None,
+                    throughput_rows_per_sec=None,
+                    status="Not recorded",
+                    errors=None,
+                )
+            )
+
+    return WorkersResponse(
+        configured_workers=num_workers,
+        routing_strategy="CRC32(site_id) % workers",
+        total_sites=len(sites),
+        telemetry_recorded=has_matching_telemetry,
+        last_run_source=(
+            "Persisted worker_runs telemetry"
+            if has_matching_telemetry
+            else "Static routing + MongoDB stored readings (per-worker execution telemetry not recorded)"
+        ),
+        last_run_at_utc=(
+            to_utc_iso(run_doc["recorded_at_utc"])
+            if has_matching_telemetry and run_doc.get("recorded_at_utc")
+            else None
+        ),
+        total_duration_seconds=(
+            run_doc.get("total_duration_seconds") if has_matching_telemetry else None
+        ),
+        workers=workers_out,
     )

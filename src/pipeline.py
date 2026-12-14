@@ -1,6 +1,7 @@
 """Stage 1 pipeline orchestrator: streaming CSV reader -> site router -> bounded worker queues."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import logging
 import multiprocessing as mp
 import queue
@@ -11,7 +12,7 @@ from src.metadata import load_cell_metadata
 from src.models import CleanReading
 from src.reader import stream_kpi_readings
 from src.router import route_site_to_worker
-from src.storage import ensure_stage1_indexes, get_mongo_client
+from src.storage import ensure_stage1_indexes, get_mongo_client, save_worker_run_stats
 from src.worker import worker_process
 
 logger = logging.getLogger(__name__)
@@ -147,15 +148,24 @@ def run_stage1_pipeline(
     late_after_finalize = sum(s["late_after_finalize"] for s in worker_stats)
 
     verify_client = get_mongo_client(settings.mongo_uri)
-    try:
-        db_clean_count = verify_client[settings.mongo_db_name][
-            "readings"
-        ].count_documents({})
-    finally:
-        verify_client.close()
-
     elapsed = time.perf_counter() - start_time
     rps = raw_rows_read / elapsed if elapsed > 0 else 0.0
+    try:
+        verify_db = verify_client[settings.mongo_db_name]
+        db_clean_count = verify_db["readings"].count_documents({})
+        save_worker_run_stats(
+            verify_db,
+            {
+                "_id": "latest_run",
+                "workers_count": settings.workers,
+                "recorded_at_utc": datetime.now(timezone.utc),
+                "total_duration_seconds": round(elapsed, 4),
+                "raw_rows_read": raw_rows_read,
+                "workers": sorted(worker_stats, key=lambda w: w["worker_id"]),
+            },
+        )
+    finally:
+        verify_client.close()
 
     logger.info(
         "Stage 1 finished: workers=%d raw_rows=%d duplicates_resolved=%d "

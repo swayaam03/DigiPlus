@@ -170,3 +170,107 @@ class DataGapsResponse(BaseModel):
     total_missing_slots: int
     label: str
     gaps: list[DataGapItem]
+
+
+class HourlyMetricItem(BaseModel):
+    """Hourly aggregated traffic and PRB metrics."""
+
+    hour_utc: str
+    traffic_gb: float
+    traffic_bytes: int
+    mean_prb: float | None = None
+    reading_count: int
+    down_slots: int
+
+
+class VendorMetricItem(BaseModel):
+    """Per-vendor traffic, PRB, and cell breakdown."""
+
+    vendor: str
+    cell_count: int
+    reading_count: int
+    valid_prb_count: int
+    traffic_gb: float
+    traffic_bytes: int
+    mean_prb: float | None = None
+
+
+class PrbBucketItem(BaseModel):
+    """PRB utilization histogram bucket."""
+
+    label: str
+    min_pct: int
+    max_pct: int
+    count: int
+
+
+class CellAnalyticsItem(BaseModel):
+    """Per-cell traffic, PRB, availability, and restart summary."""
+
+    cell_id: str
+    site_id: str
+    vendor: str
+    band_mhz: int
+    traffic_gb: float
+    traffic_bytes: int
+    mean_prb: float | None = None
+    reading_count: int
+    empty_prb_count: int
+    down_slots: int
+    counter_restarts: int
+
+
+class AnalyticsResponse(BaseModel):
+    """Detailed MongoDB-backed analytics payload for Overview charts and Analytics page."""
+
+    total_traffic_gb: float
+    mean_prb: float
+    clean_readings: int
+    valid_prb_count: int
+    empty_prb_count: int
+    counter_restarts: int
+    expected_slot_capacity: int
+    hourly_series: list[HourlyMetricItem]
+    by_vendor: list[VendorMetricItem]
+    prb_histogram: list[PrbBucketItem]
+    top_restart_cells: list[CellAnalyticsItem]
+    cells: list[CellAnalyticsItem]
+
+
+class WorkerSiteItem(BaseModel):
+    """One site routed to a worker with its stored MongoDB reading count."""
+
+    site_id: str
+    stored_clean_readings: int
+
+
+class WorkerItem(BaseModel):
+    """Per-worker assignment and recorded execution telemetry (or explicit Not recorded)."""
+
+    worker_number: int
+    worker_index: int
+    assigned_site_count: int
+    assigned_sites: list[WorkerSiteItem]
+    stored_clean_readings: int
+    telemetry_recorded: bool
+    rows_processed: int | None = None
+    batches_processed: int | None = None
+    duplicates_resolved: int | None = None
+    finalized_written: int | None = None
+    duration_seconds: float | None = None
+    throughput_rows_per_sec: float | None = None
+    status: str
+    errors: str | None = None
+
+
+class WorkersResponse(BaseModel):
+    """Response envelope for GET /api/workers."""
+
+    configured_workers: int
+    routing_strategy: str
+    total_sites: int
+    telemetry_recorded: bool
+    last_run_source: str
+    last_run_at_utc: str | None = None
+    total_duration_seconds: float | None = None
+    workers: list[WorkerItem]
