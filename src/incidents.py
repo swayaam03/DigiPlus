@@ -14,7 +14,7 @@ IST_OFFSET = timedelta(hours=5, minutes=30)
 
 @dataclass(frozen=True, slots=True)
 class CellIncident:
-    """Contiguous cell-level outage [start_ts, end_ts) built from >= 2 consecutive down slots."""
+    """Contiguous cell-level outage [start_ts, end_ts) built from >= 3 consecutive down slots (default)."""
 
     cell_id: str
     site_id: str
@@ -61,7 +61,7 @@ def is_valid_incident(
     down_slot_count: int,
     min_slots: int = MIN_CONSECUTIVE_DOWN_SLOTS,
 ) -> bool:
-    """R5: An incident requires at least two consecutive down slots."""
+    """R5: An incident requires at least three consecutive down slots (configurable via min_slots)."""
     return down_slot_count >= min_slots
 
 

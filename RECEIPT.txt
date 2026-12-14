@@ -1,6 +1,6 @@
 {
   "receipt_line": "RECEIPT: A1=273629 | A2=69186.05 | A3=17 | A4=42.08 | A5=MH2400-1,MH3273-3,MH5775-1,MH6499-2,MH7126-2,MH9774-1 | A6=273629 | A7=17 | SHA256=bcebd5575e5ef9b0",
-  "generated_at_utc": "2026-12-14T07:41:08Z",
+  "generated_at_utc": "2026-12-14T07:50:55Z",
   "database": "digiplus_kpi",
   "answers": {
     "A1_clean_readings": 273629,

@@ -129,6 +129,9 @@ def run_stage1_pipeline(
 
         worker_stats = [stats_queue.get(timeout=5.0) for _ in range(settings.workers)]
     except Exception:
+        for q in queues:
+            q.cancel_join_thread()
+        stats_queue.cancel_join_thread()
         for proc in processes:
             if proc.is_alive():
                 proc.terminate()

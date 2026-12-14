@@ -303,3 +303,96 @@ def test_a6_and_a7_end_to_end_late_recovery_scenarios(tmp_path: Path):
     finally:
         client.drop_database(test_db)
         client.close()
+
+
+def test_a6_near_miss_summary_refreshed_preserving_unaffected_sites(tmp_path: Path):
+    """Late recovery promoting an affected near miss to confirmed updates global near_miss_windows_count accurately."""
+    cells_csv = tmp_path / "cells.csv"
+    with open(cells_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["cell_id", "site_id", "cluster", "vendor", "band_mhz", "status", "decommissioned_at"])
+        w.writerow(["MH0001-1", "MH0001", "CL-01", "ALPHA", 700, "active", ""])
+        w.writerow(["MH0001-2", "MH0001", "CL-01", "ALPHA", 1800, "active", ""])
+        w.writerow(["MH0002-1", "MH0002", "CL-02", "ALPHA", 700, "active", ""])
+        w.writerow(["MH0002-2", "MH0002", "CL-02", "ALPHA", 1800, "active", ""])
+
+    maint_csv = tmp_path / "maintenance.csv"
+    maint_csv.write_text("ticket,site_id,activity,start_ist,end_ist\n", encoding="utf-8")
+
+    # Helper to append a 5-min series with seed slot at start - 5m
+    rows = []
+    seq = 1
+
+    def add_slots(cell_id: str, day: int, start_min: int, deltas: list[int], skip_indices: set[int] | None = None):
+        nonlocal seq
+        counter = 1_000_000_000
+        # Seed slot at 09:55
+        rows.append([seq, f"2026-12-0{day}T09:55:00Z", cell_id, counter, "20.0", 10, 0, 20, 300])
+        seq += 1
+        for idx, d in enumerate(deltas):
+            counter += d
+            if skip_indices and idx in skip_indices:
+                continue
+            mm = start_min + 5 * idx
+            hh = 10 + mm // 60
+            mm = mm % 60
+            rows.append([seq, f"2026-12-0{day}T{hh:02d}:{mm:02d}:00Z", cell_id, counter, "20.0", 10, 0, 20, 300])
+            seq += 1
+
+    # MH0001 (unaffected by late CSV): 5-slot near miss (10:00..10:20)
+    add_slots("MH0001-1", 7, 0, [200_000_000] * 5)
+    add_slots("MH0001-1", 8, 0, [0] * 5)
+    add_slots("MH0001-2", 8, 0, [150_000_000] * 5)
+
+    # MH0002 (affected by late CSV): Day 1 has 6 busy slots; Day 2 has slots 0..4 (5-slot near miss) + slot 5 missing!
+    add_slots("MH0002-1", 7, 0, [200_000_000] * 6)
+    add_slots("MH0002-1", 8, 0, [0] * 6, skip_indices={5})
+    add_slots("MH0002-2", 8, 0, [150_000_000] * 6)
+
+    kpi_csv = tmp_path / "kpi_5min.csv"
+    with open(kpi_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["ingest_seq", "ts", "cell_id", "dl_bytes_total", "prb_util", "rrc_conn", "drop_calls", "call_attempts", "avail_sec"])
+        w.writerows(sorted(rows, key=lambda r: r[0]))
+
+    # Late CSV restores slot 5 (10:25) for MH0002-1 with 0 traffic delta -> MH0002-1 becomes confirmed (0 near misses on MH0002)!
+    late_csv = tmp_path / "kpi_late.csv"
+    with open(late_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["ingest_seq", "ts", "cell_id", "dl_bytes_total", "prb_util", "rrc_conn", "drop_calls", "call_attempts", "avail_sec"])
+        w.writerow([seq + 100, "2026-12-08T10:25:00Z", "MH0002-1", 1_000_000_000, "20.0", 0, 0, 0, 300])
+
+    test_db = "digiplus_kpi_test_a6_nearmiss"
+    settings = Settings(
+        mongo_db_name=test_db,
+        workers=2,
+        batch_size=5,
+        queue_maxsize=4,
+        kpi_csv_path=str(kpi_csv),
+        late_kpi_csv_path=str(late_csv),
+        cells_csv_path=str(cells_csv),
+        maintenance_csv_path=str(maint_csv),
+    )
+
+    client = get_mongo_client(settings.mongo_uri)
+    try:
+        run_stage1_pipeline(settings, drop_readings=True)
+        run_stage2_analytics(settings)
+        run_stage3_incidents(settings)
+        s4_before = run_stage4_sleeping_cells(settings, print_report=False)
+
+        db = client[test_db]
+        # Before recovery: both MH0001-1 (5 slots) and MH0002-1 (5 slots) are near misses -> 2 near misses, 0 confirmed
+        assert len(s4_before.confirmed_cell_ids) == 0
+        assert len(s4_before.near_miss_windows) == 2
+        assert db["analytics_summary"].find_one({"_id": "kpi_summary"})["near_miss_windows_count"] == 2
+
+        res = recover_late_kpi_file(settings)
+        summary = db["analytics_summary"].find_one({"_id": "kpi_summary"})
+        # After recovery: MH0002-1 promoted to confirmed; MH0001-1 unaffected near miss remains -> near_miss_windows_count = 1!
+        assert res.sleeping_cell_ids == ["MH0002-1"]
+        assert summary["sleeping_cells_count"] == 1
+        assert summary["near_miss_windows_count"] == 1
+    finally:
+        client.drop_database(test_db)
+        client.close()

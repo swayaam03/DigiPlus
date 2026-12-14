@@ -297,9 +297,10 @@ def recompute_sleeping_cells_targeted(
     affected_sites: set[str],
     day2_start: datetime | None = None,
 ) -> list[str]:
-    """Recompute sleeping cells for affected sites (including site peers) and sync MongoDB."""
+    """Recompute sleeping cells and near-miss counts for affected sites and sync MongoDB."""
     ensure_stage4_indexes(db)
     sleeping_col = db["sleeping_cells"]
+    updated_near_miss_count: int | None = None
 
     if affected_sites:
         if day2_start is None:
@@ -313,6 +314,16 @@ def recompute_sleeping_cells_targeted(
                 day2_start = first_day + timedelta(days=1)
 
         config = sleeping_config_from_settings(settings)
+        projection = {
+            "_id": 0,
+            "cell_id": 1,
+            "site_id": 1,
+            "ts": 1,
+            "dl_bytes_total": 1,
+            "avail_sec": 1,
+            "rrc_conn": 1,
+            "call_attempts": 1,
+        }
         affected_meta = {
             cid: meta
             for cid, meta in cell_metadata.items()
@@ -320,19 +331,7 @@ def recompute_sleeping_cells_targeted(
         }
         cursor = (
             db["readings"]
-            .find(
-                {"site_id": {"$in": sorted(affected_sites)}},
-                {
-                    "_id": 0,
-                    "cell_id": 1,
-                    "site_id": 1,
-                    "ts": 1,
-                    "dl_bytes_total": 1,
-                    "avail_sec": 1,
-                    "rrc_conn": 1,
-                    "call_attempts": 1,
-                },
-            )
+            .find({"site_id": {"$in": sorted(affected_sites)}}, projection)
             .sort([("cell_id", ASCENDING), ("ts", ASCENDING)])
             .batch_size(4000)
         )
@@ -347,6 +346,36 @@ def recompute_sleeping_cells_targeted(
             day2_start=day2_start,
         )
         confirmed = [c for c in candidates if c.classification == "confirmed"]
+        affected_near_misses = [c for c in candidates if c.classification == "near_miss"]
+
+        # Calculate unaffected-site near-miss contribution safely from existing MongoDB readings.
+        unaffected_meta = {
+            cid: meta
+            for cid, meta in cell_metadata.items()
+            if meta.site_id not in affected_sites
+        }
+        unaffected_near_miss_count = 0
+        if unaffected_meta:
+            unaffected_cursor = (
+                db["readings"]
+                .find({"site_id": {"$nin": sorted(affected_sites)}}, projection)
+                .sort([("cell_id", ASCENDING), ("ts", ASCENDING)])
+                .batch_size(4000)
+            )
+            unaffected_traffic = compute_valid_five_minute_traffic(
+                unaffected_cursor,
+                slot_minutes=config.slot_minutes,
+            )
+            unaffected_candidates = detect_sleeping_cells(
+                traffic_by_cell=unaffected_traffic,
+                cell_metadata=unaffected_meta,
+                config=config,
+                day2_start=day2_start,
+            )
+            unaffected_near_miss_count = sum(
+                1 for c in unaffected_candidates if c.classification == "near_miss"
+            )
+        updated_near_miss_count = len(affected_near_misses) + unaffected_near_miss_count
 
         now_utc = datetime.now(timezone.utc)
         thresholds_dict = {
@@ -401,16 +430,17 @@ def recompute_sleeping_cells_targeted(
 
     stored_windows = list(sleeping_col.find({}, {"_id": 1, "cell_id": 1}))
     confirmed_cell_ids = sorted({doc["cell_id"] for doc in stored_windows})
-    update_summary_stage4(
-        db,
-        {
-            "sleeping_cells_count": len(confirmed_cell_ids),
-            "sleeping_cell_ids": confirmed_cell_ids,
-            "sleeping_cells_csv": ",".join(confirmed_cell_ids),
-            "sleeping_windows_count": len(stored_windows),
-            "stage4_updated_at": datetime.now(timezone.utc),
-        },
-    )
+    summary_updates: dict = {
+        "sleeping_cells_count": len(confirmed_cell_ids),
+        "sleeping_cell_ids": confirmed_cell_ids,
+        "sleeping_cells_csv": ",".join(confirmed_cell_ids),
+        "sleeping_windows_count": len(stored_windows),
+        "stage4_updated_at": datetime.now(timezone.utc),
+    }
+    if updated_near_miss_count is not None:
+        summary_updates["near_miss_windows_count"] = updated_near_miss_count
+
+    update_summary_stage4(db, summary_updates)
     return confirmed_cell_ids
 
 
