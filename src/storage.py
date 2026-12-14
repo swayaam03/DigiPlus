@@ -56,3 +56,54 @@ def save_analytics_summary(db: Database, summary_doc: dict) -> None:
         summary_doc,
         upsert=True,
     )
+
+
+def ensure_stage3_indexes(db: Database) -> None:
+    """Create indexes on the incidents collection idempotently."""
+    incidents = db["incidents"]
+    incidents.create_index(
+        [("incident_id", ASCENDING)],
+        unique=True,
+        name="uniq_incident_id",
+    )
+    incidents.create_index(
+        [("site_id", ASCENDING), ("start_ts", ASCENDING), ("end_ts", ASCENDING)],
+        unique=True,
+        name="uniq_site_interval",
+    )
+    incidents.create_index([("classification", ASCENDING)], name="idx_classification")
+
+
+def sync_incidents(db: Database, incident_docs: list[dict], now_utc) -> int:
+    """Idempotently upsert current site-level incidents and delete any stale records."""
+    incidents = db["incidents"]
+    ensure_stage3_indexes(db)
+
+    current_ids = [doc["incident_id"] for doc in incident_docs]
+    if incident_docs:
+        operations = [
+            UpdateOne(
+                {"incident_id": doc["incident_id"]},
+                {
+                    "$set": {**doc, "updated_at": now_utc},
+                    "$setOnInsert": {"created_at": now_utc},
+                },
+                upsert=True,
+            )
+            for doc in incident_docs
+        ]
+        incidents.bulk_write(operations, ordered=False)
+        delete_result = incidents.delete_many({"incident_id": {"$nin": current_ids}})
+    else:
+        delete_result = incidents.delete_many({})
+
+    return delete_result.deleted_count
+
+
+def update_summary_stage3(db: Database, stage3_fields: dict) -> None:
+    """Update analytics_summary with Stage 3 incident counts while preserving Stage 2 fields."""
+    db["analytics_summary"].update_one(
+        {"_id": "kpi_summary"},
+        {"$set": stage3_fields},
+        upsert=True,
+    )
